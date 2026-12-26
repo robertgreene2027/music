@@ -1,0 +1,451 @@
+package com.unshoo.pixelmusic.data.remote.saavn
+
+import android.util.Base64
+import com.unshoo.pixelmusic.data.lossless.audiosource.TitleMatch
+import com.unshoo.pixelmusic.data.preferences.StreamingAudioQuality
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import timber.log.Timber
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
+
+data class SaavnStreamResult(
+    val url: String,
+    val bitrateKbps: Int,
+    val quality: String,
+    val saavnSong: SaavnSong
+)
+
+/**
+ * JioSaavn audio streaming service.
+ *
+ * Fetches search results and stream details directly from JioSaavn's public API endpoints,
+ * decrypts CDN media links locally on the device using DES-ECB, and matches tracks against
+ * YouTube metadata to enable seamless high-bitrate (up to 320 kbps AAC) streaming.
+ */
+object SaavnService {
+    private val PLAY_COUNT_TEXT = Regex("""^[\d.,]+\s*[KMB]?\s+(plays?|views?|streams?)$""", RegexOption.IGNORE_CASE)
+
+
+    private const val TAG = "SaavnService"
+    private const val BASE_URL = "https://www.jiosaavn.com/api.php"
+    private const val DES_KEY = "38346591" // JioSaavn DES 8-byte key
+
+    private val json = Json {
+        isLenient = true
+        ignoreUnknownKeys = true
+        explicitNulls = false
+        coerceInputValues = true
+    }
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .dispatcher(okhttp3.Dispatcher().apply {
+                maxRequests = 32
+                maxRequestsPerHost = 12
+            })
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3_500, TimeUnit.MILLISECONDS)
+            .writeTimeout(3_500, TimeUnit.MILLISECONDS)
+            .callTimeout(4_500, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    private data class CachedSearch(val results: List<SaavnSong>, val expiresAtMs: Long)
+    private const val SEARCH_CACHE_TTL_MS = 10 * 60 * 1000L
+    private const val SEARCH_CACHE_MAX_ENTRIES = 64
+    private val searchCache = object : LinkedHashMap<String, CachedSearch>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSearch>?): Boolean =
+            size > SEARCH_CACHE_MAX_ENTRIES
+    }
+
+    private val commonHeaders: Headers by lazy {
+        Headers.Builder()
+            .add("Accept", "application/json")
+            .add(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+            )
+            .add("X-Forwarded-For", "49.36.0.1")
+            .add("X-Real-IP", "49.36.0.1")
+            .add("Accept-Language", "en-IN,en;q=0.9")
+            .add("Cookie", "explicit_content=1")
+            .build()
+    }
+
+    /**
+     * Decrypt the encrypted media URL string returned by JioSaavn using DES-ECB.
+     */
+    fun decryptUrl(encryptedUrl: String): String {
+        if (encryptedUrl.isBlank()) return ""
+        return try {
+            val secretKey = SecretKeySpec(DES_KEY.toByteArray(Charsets.UTF_8), "DES")
+            val cipher = Cipher.getInstance("DES/ECB/PKCS5Padding")
+            cipher.init(Cipher.DECRYPT_MODE, secretKey)
+            val decodedBytes = Base64.decode(encryptedUrl, Base64.DEFAULT)
+            val decryptedBytes = cipher.doFinal(decodedBytes)
+            val decryptedUrl = String(decryptedBytes, Charsets.UTF_8).trim()
+            Timber.tag(TAG).d("decryptUrl: successfully decrypted: $decryptedUrl")
+            decryptedUrl
+        } catch (e: Exception) {
+            Timber.tag(TAG).e(e, "JioSaavn URL decryption failed for URL length: ${encryptedUrl.length}")
+            ""
+        }
+    }
+
+    /**
+     * Decode and build direct CDN download URLs for different audio bitrates.
+     */
+    fun createDownloadLinks(encryptedUrl: String): List<SaavnDownloadUrl> {
+        val decryptedUrl = decryptUrl(encryptedUrl)
+        if (decryptedUrl.isBlank()) {
+            return emptyList()
+        }
+
+        val qualities = listOf(
+            Pair("_96", "96kbps"),
+            Pair("_160", "160kbps"),
+            Pair("_320", "320kbps")
+        )
+
+        val suffixRegex = Regex("_(48|96|160|320)\\.(mp4|aac|mp3)$")
+        return qualities.map { (suffix, bitrate) ->
+            val url = if (decryptedUrl.contains(suffixRegex)) {
+                decryptedUrl.replace(suffixRegex) { match ->
+                    "${suffix}.${match.groupValues[2]}"
+                }
+            } else {
+                decryptedUrl.replace("_96", suffix)
+            }
+            SaavnDownloadUrl(quality = bitrate, url = url)
+        }
+    }
+
+    /**
+     * Clean and generate higher quality image URLs matching typical grid sizes.
+     */
+    private fun createImageLinks(link: String): List<SaavnImage> {
+        if (link.isBlank()) return emptyList()
+        val qualities = listOf("50x50", "150x150", "500x500")
+        val qualityRegex = Regex("150x150|50x50")
+        val protocolRegex = Regex("^http://")
+
+        return qualities.map { quality ->
+            val url = link.replace(qualityRegex, quality).replace(protocolRegex, "https://")
+            SaavnImage(quality = quality, url = url)
+        }
+    }
+
+    /**
+     * Map the raw API structure received from JioSaavn into SaavnSong models used in playback.
+     */
+    private fun mapRawToSaavnSong(raw: RawSongItem): SaavnSong {
+        val primaryArtists = raw.moreInfo.artistMap.primaryArtists.map {
+            SaavnArtistItem(id = it.id, name = it.name)
+        }
+        val featuredArtists = raw.moreInfo.artistMap.featuredArtists.map {
+            SaavnArtistItem(id = it.id, name = it.name)
+        }
+        val allArtists = raw.moreInfo.artistMap.artists.map {
+            SaavnArtistItem(id = it.id, name = it.name)
+        }
+
+        return SaavnSong(
+            id = raw.id,
+            name = raw.title,
+            duration = raw.moreInfo.duration.toIntOrNull(),
+            explicitContent = raw.explicitContent == "1",
+            artists = SaavnArtists(
+                primary = primaryArtists,
+                featured = featuredArtists,
+                all = if (allArtists.isNotEmpty()) allArtists else primaryArtists + featuredArtists
+            ),
+            image = createImageLinks(raw.image),
+            downloadUrl = createDownloadLinks(raw.moreInfo.encryptedMediaUrl),
+            album = SaavnAlbum(
+                id = raw.moreInfo.albumId,
+                name = raw.moreInfo.album
+            ),
+            isProOnly = raw.moreInfo.rights.isProOnly
+        )
+    }
+
+    /**
+     * Search for songs on JioSaavn directly by a query string.
+     */
+    suspend fun searchSongs(query: String, limit: Int = 10): Result<List<SaavnSong>> = withContext(Dispatchers.IO) {
+        val normalizedQuery = query.trim()
+        if (normalizedQuery.isBlank()) return@withContext Result.success(emptyList())
+        val effectiveLimit = limit.coerceIn(1, 50)
+        val cacheKey = "${normalizedQuery.lowercase()}|$effectiveLimit"
+        val now = System.currentTimeMillis()
+        synchronized(searchCache) {
+            searchCache[cacheKey]?.let { entry ->
+                if (entry.expiresAtMs > now) return@withContext Result.success(entry.results)
+                searchCache.remove(cacheKey)
+            }
+        }
+        runCatching {
+            Timber.tag(TAG).d("searchSongs: query=\"$normalizedQuery\"")
+            val httpUrl = BASE_URL.toHttpUrl().newBuilder()
+                .addQueryParameter("__call", "search.getResults")
+                .addQueryParameter("_format", "json")
+                .addQueryParameter("_marker", "0")
+                .addQueryParameter("api_version", "4")
+                .addQueryParameter("ctx", "android")
+                .addQueryParameter("q", normalizedQuery)
+                .addQueryParameter("p", "1")
+                .addQueryParameter("n", effectiveLimit.toString())
+                .build()
+
+            var lastException: Exception? = null
+            var responseText: String? = null
+            for (attempt in 0 until 2) {
+                try {
+                    val request = Request.Builder()
+                        .url(httpUrl)
+                        .headers(commonHeaders)
+                        .get()
+                        .build()
+
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            throw IllegalStateException("Saavn search failed: HTTP ${response.code}")
+                        }
+                        responseText = response.body?.string().orEmpty()
+                    }
+                    break
+                } catch (e: java.io.IOException) {
+                    lastException = e
+                    if (attempt == 0) kotlinx.coroutines.delay(250L) else throw e
+                }
+            }
+
+            val text = responseText ?: throw (lastException ?: IllegalStateException("Empty Saavn response"))
+            if (text.isBlank()) return@runCatching emptyList()
+            val body = json.decodeFromString<RawSearchResponse>(text)
+            val results = body.results.map { mapRawToSaavnSong(it) }
+            if (results.isNotEmpty()) {
+                synchronized(searchCache) {
+                    searchCache[cacheKey] = CachedSearch(results, System.currentTimeMillis() + SEARCH_CACHE_TTL_MS)
+                }
+            }
+            Timber.tag(TAG).d("searchSongs: results.size=${results.size}")
+            results
+        }.onFailure {
+            Timber.tag(TAG).e(it, "searchSongs: failed for query=\"$query\"")
+        }
+    }
+
+    /**
+     * Choose the best stream URL matching [quality] from a list of download URLs.
+     * If the exact quality is not found, it falls back to 320kbps or the highest available bitrate.
+     */
+    fun selectBestUrl(urls: List<SaavnDownloadUrl>, quality: String): String? {
+        val filteredUrls = urls.filter { it.url.isNotBlank() }
+        if (filteredUrls.isEmpty()) return null
+
+        // 1. Exact requested quality
+        val exactUrl = filteredUrls.firstOrNull { it.quality.equals(quality, ignoreCase = true) }?.url
+        if (exactUrl != null) return exactUrl
+
+        // 2. If 160kbps requested and missing, check 320 or 96
+        if (quality.equals("160kbps", ignoreCase = true)) {
+            val fallback320 = filteredUrls.firstOrNull { it.quality.equals("320kbps", ignoreCase = true) }?.url
+            if (fallback320 != null) return fallback320
+            val fallback96 = filteredUrls.firstOrNull { it.quality.equals("96kbps", ignoreCase = true) }?.url
+            if (fallback96 != null) return fallback96
+        }
+
+        // 3. Fall back to 320kbps
+        val fallback320 = filteredUrls.firstOrNull { it.quality.equals("320kbps", ignoreCase = true) }?.url
+        if (fallback320 != null) return fallback320
+
+        // 4. Fall back to highest available bitrate
+        return filteredUrls.lastOrNull()?.url
+    }
+
+    /**
+     * Fetch the [SaavnSong] detail for a known Saavn song ID and extract the
+     * best stream URL matching [quality].
+     */
+    suspend fun getBestStreamUrl(saavnSongId: String, quality: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val httpUrl = BASE_URL.toHttpUrl().newBuilder()
+                .addQueryParameter("__call", "song.getDetails")
+                .addQueryParameter("_format", "json")
+                .addQueryParameter("_marker", "0")
+                .addQueryParameter("api_version", "4")
+                .addQueryParameter("ctx", "android")
+                .addQueryParameter("pids", saavnSongId)
+                .build()
+
+            val request = Request.Builder()
+                .url(httpUrl)
+                .headers(commonHeaders)
+                .get()
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@runCatching null
+
+                val responseText = response.body?.string().orEmpty()
+                val decodedMap = json.decodeFromString<Map<String, RawSongItem>>(responseText)
+                val rawSong = decodedMap.values.firstOrNull { it.id == saavnSongId && !it.moreInfo.rights.isProOnly } ?: return@runCatching null
+                val saavnSong = mapRawToSaavnSong(rawSong)
+                selectBestUrl(saavnSong.downloadUrl, quality)
+            }
+        }.onFailure {
+            Timber.tag(TAG).e(it, "getBestStreamUrl failed for saavnSongId=$saavnSongId")
+        }.getOrNull()
+    }
+
+    /**
+     * Clean noisy metadata tokens from titles (e.g. "(Official Music Video)", "ft.", etc.)
+     */
+    private fun cleanTitle(title: String): String {
+        return title
+            .replace(Regex("(?i)\\(official\\s*(music)?\\s*(video|audio)?\\)"), "")
+            .replace(Regex("(?i)\\[official\\s*(music)?\\s*(video|audio)?\\]"), "")
+            .replace(Regex("(?i)\\(lyrics?\\)"), "")
+            .replace(Regex("(?i)\\[lyrics?\\]"), "")
+            .replace(Regex("(?i)\\(audio\\)"), "")
+            .replace(Regex("(?i)\\[audio\\]"), "")
+            .replace(Regex("(?i)\\bft\\.?\\b.*"), "")
+            .replace(Regex("(?i)\\bfeat\\.?\\b.*"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    // Reject missing or conflicting primary credits. "all" can include lyricists and composers.
+    internal fun selectRecording(
+        candidates: List<SaavnSong>, title: String, artists: List<String>, album: String?,
+        durationSeconds: Int?, isExplicit: Boolean,
+    ): SaavnSong? = candidates.mapNotNull { candidate ->
+        if (candidate.isProOnly || candidate.id.isBlank()) return@mapNotNull null
+        val match = TitleMatch.recording(
+            title, artists, album, durationSeconds?.times(1000L),
+            candidate.name, candidate.artists.primary.firstOrNull()?.name,
+            candidate.album?.name, candidate.duration?.times(1000L), saavn = true,
+        )
+        if (match.accepted) candidate to match.score else null
+    }.maxWithOrNull(
+        compareBy<Pair<SaavnSong, Double>> { it.second }
+            .thenBy { !album.isNullOrBlank() && TitleMatch.normalize(it.first.album?.name) == TitleMatch.normalize(album) }
+            .thenBy { it.first.explicitContent == isExplicit }
+    )?.first
+
+    /**
+     * Resolves a JioSaavn stream URL matching the provided metadata and app audio quality.
+     *
+     * @param title Track title (from YouTube or library)
+     * @param artists Comma-separated or list of artist names
+     * @param album Album name (optional)
+     * @param durationSeconds Track length in seconds (optional)
+     * @param isExplicit Explicit flag if known
+     * @param streamingQuality App's streaming quality (StreamingAudioQuality.HIGH, MEDIUM, LOW, AUTO)
+     * @param maxBitrateKbps Optional bitrate ceiling from the active stream plan
+     * @param saavnQuality User's configured JioSaavn audio quality preference (default: AUTO)
+     * @return [SaavnStreamResult] containing CDN URL, bitrate, quality string, and metadata, or null if unresolvable
+     */
+    suspend fun resolveStream(
+        title: String,
+        artists: List<String>,
+        album: String? = null,
+        durationSeconds: Int? = null,
+        isExplicit: Boolean = false,
+        streamingQuality: StreamingAudioQuality = StreamingAudioQuality.HIGH,
+        maxBitrateKbps: Int = 0,
+        saavnQuality: SaavnAudioQuality = SaavnAudioQuality.AUTO
+    ): SaavnStreamResult? = withContext(Dispatchers.IO) {
+        if (title.isBlank()) return@withContext null
+
+        val cleanedTitle = cleanTitle(title)
+        val primaryArtist = artists.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        val artistStr = artists.filter { it.isNotBlank() }.joinToString(" ")
+        // YouTube sometimes hands over its subtitle ("456M plays", "1.2B views") as the album:
+        // that is not an album and only pollutes the search.
+        val albumStr = album?.trim().orEmpty()
+            .takeUnless {
+                PLAY_COUNT_TEXT.matches(it) ||
+                    it.equals(cleanedTitle, ignoreCase = true) ||
+                    cleanedTitle.contains(it, ignoreCase = true)
+            }
+            .orEmpty()
+
+        // Query title + primary artist first (matches singles and soundtracks cleanly without
+        // wasting a round-trip on "(Original Motion Picture Soundtrack)" album prefixes).
+        val primaryQuery = "$cleanedTitle ${primaryArtist.ifBlank { artistStr }}"
+            .replace(Regex("\\s+"), " ").trim()
+        val fallbackQuery = if (albumStr.isNotBlank()) {
+            "$cleanedTitle $albumStr $primaryArtist"
+        } else {
+            "$cleanedTitle $artistStr"
+        }.replace(Regex("\\s+"), " ").trim()
+
+        suspend fun findMatch(searchQuery: String): SaavnSong? {
+            if (searchQuery.isBlank()) return null
+            Timber.tag(TAG).d("resolveStream: querying Saavn with: \"$searchQuery\"")
+            val rawSongs = searchSongs(searchQuery).getOrNull() ?: return null
+
+            return selectRecording(rawSongs, title, artists, albumStr, durationSeconds, isExplicit)
+        }
+
+        var matchedSong = findMatch(primaryQuery)
+        if (matchedSong == null && primaryQuery != fallbackQuery) {
+            Timber.tag(TAG).d("resolveStream: primary query failed, trying fallback: \"$fallbackQuery\"")
+            matchedSong = findMatch(fallbackQuery)
+        }
+
+        if (matchedSong == null) {
+            Timber.tag(TAG).d("resolveStream: no match found on JioSaavn for \"$title\"")
+            return@withContext null
+        }
+
+        // Resolve effective quality: if AUTO, follow streamingQuality and maxBitrateKbps; otherwise use explicit setting
+        val effectiveQuality = SaavnAudioQuality.resolveQuality(
+            userSetting = saavnQuality,
+            streamingQuality = streamingQuality,
+            maxBitrateKbps = maxBitrateKbps
+        )
+        val apiQuality = effectiveQuality.apiValue
+        val bitrate = effectiveQuality.bitrateKbps
+
+        Timber.tag(TAG).d(
+            "resolveStream: userSetting=$saavnQuality streamingQuality=$streamingQuality " +
+            "maxBitrate=$maxBitrateKbps → effectiveQuality=${effectiveQuality.name}(${effectiveQuality.apiValue})"
+        )
+
+        // 1. Try to get stream URL directly from search results downloadUrl list (saves an extra round-trip)
+        var streamUrl = selectBestUrl(matchedSong.downloadUrl, apiQuality)
+        if (streamUrl.isNullOrBlank()) {
+            Timber.tag(TAG).d("resolveStream: downloadUrl empty in search results, fetching details for ${matchedSong.id}")
+            streamUrl = getBestStreamUrl(matchedSong.id, apiQuality)
+        }
+
+        if (streamUrl.isNullOrBlank()) {
+            Timber.tag(TAG).d("resolveStream: failed to resolve stream URL for ${matchedSong.name}")
+            return@withContext null
+        }
+
+        Timber.tag(TAG).i(
+            "resolveStream: SUCCESS! Matched \"${matchedSong.name}\" on JioSaavn (quality=$apiQuality, bitrate=${bitrate}kbps): $streamUrl"
+        )
+
+        SaavnStreamResult(
+            url = streamUrl,
+            bitrateKbps = bitrate,
+            quality = apiQuality,
+            saavnSong = matchedSong
+        )
+    }
+}
