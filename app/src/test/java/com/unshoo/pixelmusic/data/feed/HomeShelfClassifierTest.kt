@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import unshoo.ianshulyadav.pixelmusic.innertube.models.AlbumItem
+import unshoo.ianshulyadav.pixelmusic.innertube.models.ArtistItem
 import unshoo.ianshulyadav.pixelmusic.innertube.models.BrowseEndpoint
 import unshoo.ianshulyadav.pixelmusic.innertube.models.PlaylistItem
 import unshoo.ianshulyadav.pixelmusic.innertube.models.SongItem
@@ -25,6 +26,11 @@ class HomeShelfClassifierTest {
     private fun playlist(id: String) = PlaylistItem(
         id = id, title = "Mix $id", author = null, songCountText = null, thumbnail = null,
         playEndpoint = null, shuffleEndpoint = null, radioEndpoint = null
+    )
+
+    private fun artist(id: String) = ArtistItem(
+        id = id, title = "Artist $id", thumbnail = "https://x/ar$id.jpg",
+        shuffleEndpoint = null, radioEndpoint = null
     )
 
     private fun section(
@@ -94,5 +100,117 @@ class HomeShelfClassifierTest {
     fun `radio mix ids`() {
         assertTrue(HomeShelfClassifier.isRadioMixId("RDTMAK5uy_abc"))
         assertFalse(HomeShelfClassifier.isRadioMixId("PL1234"))
+    }
+
+    @Test
+    fun `similar to shelf with mixed artists albums and playlists stays OTHER`() {
+        val mixed = section(
+            "Similar to Anuv Jain",
+            listOf(artist("UC1"), artist("UC2"), playlist("PL1"), album("1"), album("2"))
+        )
+        assertEquals(Kind.OTHER, HomeShelfClassifier.classify(mixed))
+        assertTrue(HomeShelfClassifier.isSimilarToShelf(mixed))
+
+        val majorityAlbums = section(
+            "Similar to Prateek Kuhad",
+            listOf(artist("UC1"), album("1"), album("2"), album("3"))
+        )
+        assertEquals(Kind.OTHER, HomeShelfClassifier.classify(majorityAlbums))
+
+        val majorityArtists = section(
+            "Fans also like",
+            listOf(artist("UC1"), artist("UC2"), artist("UC3"), playlist("PL1"))
+        )
+        assertEquals(Kind.OTHER, HomeShelfClassifier.classify(majorityArtists))
+    }
+
+    @Test
+    fun `similar to strapline with playlist only items stays OTHER and matches isSimilarToShelf`() {
+        val shelf = section(
+            title = "Arijit Singh",
+            label = "Similar to",
+            items = listOf(playlist("PL1"), playlist("PL2")),
+            moreBrowseId = "UCt9123456"
+        )
+        assertTrue(HomeShelfClassifier.isSimilarToShelf(shelf))
+        assertEquals(Kind.OTHER, HomeShelfClassifier.classify(shelf))
+    }
+
+    @Test
+    fun `speed dial shelf is classified from title or strapline even with avatar`() {
+        val byTitle = section(
+            title = "Speed dial",
+            label = "Ada",
+            thumbnail = "https://avatar",
+            items = listOf(song("s1"), album("1"), playlist("PL1"))
+        )
+        assertEquals(Kind.SPEED_DIAL, HomeShelfClassifier.classify(byTitle))
+
+        val byLabel = section(
+            title = "Your picks",
+            label = "Speed dial",
+            items = listOf(song("s1"), song("s2"))
+        )
+        assertEquals(Kind.SPEED_DIAL, HomeShelfClassifier.classify(byLabel))
+    }
+
+    @Test
+    fun `recap and personal shelves with UC endpoint are never classified as similar to`() {
+        val recap = section(
+            title = "2026 Recap",
+            label = "Your Recap",
+            items = listOf(playlist("PL1"), album("1")),
+            moreBrowseId = "UCmyOwnChannelId"
+        )
+        assertFalse(HomeShelfClassifier.isSimilarToShelf(recap))
+
+        val plainRecap = section(
+            title = "Recap",
+            items = listOf(playlist("PL1")),
+            moreBrowseId = "UCmyOwnChannelId"
+        )
+        assertFalse(HomeShelfClassifier.isSimilarToShelf(plainRecap))
+    }
+
+    @Test
+    fun `artist spotlight shelves with mixed releases or matching artist songs are detected`() {
+        val bayaan = section(
+            title = "Bayaan",
+            items = listOf(
+                SongItem(
+                    id = "s1", title = "Teri Tasveer",
+                    artists = listOf(unshoo.ianshulyadav.pixelmusic.innertube.models.Artist("Bayaan", "UCbayaan")),
+                    thumbnail = "https://x/s1.jpg"
+                ),
+                album("suno")
+            ),
+            moreBrowseId = "UCbayaan"
+        )
+        assertTrue(HomeShelfClassifier.isArtistSpotlightShelf(bayaan))
+
+        val tav = section(
+            title = "tav",
+            items = listOf(
+                SongItem(
+                    id = "t1", title = "Tere Aane Se",
+                    artists = listOf(unshoo.ianshulyadav.pixelmusic.innertube.models.Artist("tav", "UCtav")),
+                    thumbnail = "https://x/t1.jpg"
+                ),
+                SongItem(
+                    id = "t2", title = "Sajna Ve",
+                    artists = listOf(unshoo.ianshulyadav.pixelmusic.innertube.models.Artist("tav", "UCtav")),
+                    thumbnail = "https://x/t2.jpg"
+                )
+            )
+        )
+        assertTrue(HomeShelfClassifier.isArtistSpotlightShelf(tav))
+
+        val listenAgain = section(
+            title = "Volver a escuchar",
+            label = "Ada",
+            thumbnail = "https://avatar",
+            items = listOf(song("1"), album("2"))
+        )
+        assertFalse(HomeShelfClassifier.isArtistSpotlightShelf(listenAgain))
     }
 }

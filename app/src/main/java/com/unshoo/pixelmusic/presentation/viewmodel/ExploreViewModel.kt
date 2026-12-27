@@ -33,6 +33,11 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -102,6 +107,7 @@ data class ExploreUiState(
     val preparedSpotlight: FeedSpotlight? = null,
     val preparedOtherHomeSections: List<HomePage.Section> = emptyList(),
     val preparedYtHomeQuickPicks: List<Song> = emptyList(),
+    val preparedSpeedDialItems: List<YTItem> = emptyList(),
     val preparedDiscoverSongs: List<Song> = emptyList(),
     val preparedChartTracks: List<YouTubeMusicTrack> = emptyList(),
     val preparedChartPlaylistsAndAlbums: List<YouTubePlaylistSummary> = emptyList(),
@@ -306,15 +312,52 @@ class ExploreViewModel @Inject constructor(
         playerViewModel.playSongs(songs, startSong, queueName = sourceLabel)
     }
 
+    private val MIX_SUFFIX_REGEX = Regex("""(?i)\s+(mix|radio|essentials|station)$""")
+    private val GENERIC_MIX_NAMES = setOf(
+        "my", "daily", "chill", "focus", "workout", "relax", "party", "sleep", "romance",
+        "feel good", "commute", "energize", "discover", "super", "replay", "archive", "happy",
+        "sad", "lofi", "lo-fi", "ambient", "indie", "pop", "rock", "hip hop", "hip-hop", "rap",
+        "bollywood", "punjabi", "hits", "favorites", "favourites", "new", "fresh", "throwback"
+    )
+
+    private suspend fun resolveArtistChannel(artist: FeedArtist): Pair<String?, String> {
+        val cleanName = artist.name.replace(Regex("""(?i)\s*-\s*topic$"""), "").trim()
+        val normTarget = ArtistImageResolver.normalizeName(cleanName)
+        val explicitId = artist.browseId?.takeIf { it.startsWith("UC") }
+        if (explicitId != null) return explicitId to cleanName
+
+        val cached = ArtistImageResolver.cached(artist.copy(name = cleanName)).browseId?.takeIf { it.startsWith("UC") }
+        if (cached != null) return cached to cleanName
+
+        val searchHits = runCatching { feedInnerTube.searchArtists(cleanName, limit = 5) }.getOrDefault(emptyList())
+        val exactMatch = searchHits.firstOrNull { ArtistImageResolver.normalizeName(it.name) == normTarget }
+            ?: searchHits.firstOrNull { ArtistImageResolver.normalizeName(it.name).contains(normTarget) && normTarget.length >= 4 }
+        return (exactMatch?.browseId?.takeIf { it.startsWith("UC") }) to (exactMatch?.name ?: cleanName)
+    }
+
     /**
-     * "Mixes to explore" cards are artist radio stations: start YouTube's radio from the seed
-     * song and weight it towards the seed's artist (about 60% their songs, the rest related).
-     * Playing only the seed left a one-song queue.
+     * "Mixes to explore" cards are artist radio stations: for artist-named mixes (e.g.
+     * "Asees Kaur Mix") resolve the exact artist channel ID so duets never launch the wrong
+     * artist; for generic mood/genre mixes (e.g. "Chill Mix") launch RDAMVM radio from the seed.
      */
     fun playMix(mix: FeedMix, playerViewModel: PlayerViewModel) {
         val videoId = mix.seed.videoId.removePrefix("youtube_")
         if (videoId.isBlank()) {
             playTrack(mix.seed, playerViewModel, mix.title)
+            return
+        }
+        val titleArtist = mix.title.trim().replace(MIX_SUFFIX_REGEX, "").trim()
+            .takeIf { candidate ->
+                candidate.isNotBlank() &&
+                    !candidate.matches(Regex("""(?i)^(my|daily|mix)\s*\d*$""")) &&
+                    candidate.lowercase(java.util.Locale.ROOT) !in GENERIC_MIX_NAMES
+            }
+        if (titleArtist != null) {
+            playArtistRadio(
+                artist = FeedArtist(name = titleArtist, browseId = null, artworkUrl = mix.seed.artworkUrl),
+                playerViewModel = playerViewModel,
+                fallbackSeed = mix.seed,
+            )
             return
         }
         val artist = mix.seed.artist.split(",", "&", " feat", " ft.").first().trim()
@@ -338,19 +381,138 @@ class ExploreViewModel @Inject constructor(
         }
     }
 
-    fun playArtistRadio(artist: FeedArtist, playerViewModel: PlayerViewModel) {
+    /**
+     * Starts real YouTube Music artist radio using the artist's exact channel ID (`UC...`) so
+     * no wrong artist is selected and the queue is a true radio mix rather than a single song.
+     */
+    fun playArtistRadio(
+        artist: FeedArtist,
+        playerViewModel: PlayerViewModel,
+        fallbackSeed: YouTubeMusicTrack? = null,
+        explicitRadioEndpoint: unshoo.ianshulyadav.pixelmusic.innertube.models.WatchEndpoint? = null,
+    ) {
         viewModelScope.launch {
             _launchingRadio.value = artist.name
             try {
-                val seeds = feedInnerTube.searchSongs("${artist.name} songs", limit = 5)
-                val seed = seeds.firstOrNull { it.videoId.isNotBlank() }
-                if (seed != null) {
-                    playTrack(seed, playerViewModel, "${artist.name} Radio")
-                } else {
-                    playerViewModel.playArtistSongsShuffledWithRelated(artist.name, initialArtistSongs = emptyList())
+                val (channelId, resolvedName) = withContext(ioDispatcher) { resolveArtistChannel(artist) }
+                val artistPage = channelId?.let { id ->
+                    withContext(ioDispatcher) { runCatching { YouTube.artist(id).getOrNull() }.getOrNull() }
                 }
-            } catch (_: Exception) {
-                playerViewModel.playArtistSongsShuffledWithRelated(artist.name, initialArtistSongs = emptyList())
+                val topSongs = artistPage?.sections.orEmpty()
+                    .let { sections ->
+                        sections.firstOrNull { it.isTrackList }?.items.orEmpty() +
+                            sections.filterNot { it.isTrackList }.flatMap { it.items }
+                    }
+                    .filterIsInstance<SongItem>()
+                    .filterNot { it.isMusicVideo }
+                    .distinctBy { it.id }
+                    .take(12)
+                    .map { it.toNativeSong() }
+
+                val radioEndpoint = explicitRadioEndpoint
+                    ?: artistPage?.artist?.radioEndpoint
+                    ?: topSongs.firstOrNull()?.let { song ->
+                        val vid = song.youtubeId ?: song.id.removePrefix("youtube_")
+                        unshoo.ianshulyadav.pixelmusic.innertube.models.WatchEndpoint(
+                            videoId = vid,
+                            playlistId = "RDAMVM$vid",
+                        )
+                    }
+
+                if (radioEndpoint != null) {
+                    playerViewModel.playRadio(
+                        endpoint = radioEndpoint,
+                        title = "$resolvedName Radio",
+                        artistName = resolvedName,
+                        artistSongs = topSongs,
+                    )
+                    return@launch
+                }
+
+                val normTarget = ArtistImageResolver.normalizeName(resolvedName)
+                val searched = withContext(ioDispatcher) {
+                    runCatching { feedInnerTube.searchSongs("$resolvedName songs", limit = 10) }.getOrDefault(emptyList())
+                }
+                val matching = searched.filter { track ->
+                    com.unshoo.pixelmusic.data.feed.ArtistHelper.splitArtists(track.artist)
+                        .any { ArtistImageResolver.normalizeName(it) == normTarget }
+                }.ifEmpty { listOfNotNull(fallbackSeed) }
+                val seed = matching.firstOrNull { it.videoId.isNotBlank() } ?: fallbackSeed?.takeIf { it.videoId.isNotBlank() }
+                if (seed != null) {
+                    val vid = seed.videoId.removePrefix("youtube_")
+                    playerViewModel.playRadio(
+                        endpoint = unshoo.ianshulyadav.pixelmusic.innertube.models.WatchEndpoint(
+                            videoId = vid,
+                            playlistId = "RDAMVM$vid",
+                        ),
+                        title = "$resolvedName Radio",
+                        artistName = resolvedName,
+                        artistSongs = matching.map { it.toSong() },
+                    )
+                } else {
+                    playerViewModel.startArtistMixRadio(resolvedName, emptyList(), null)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "Failed to launch artist radio for %s", artist.name)
+                playerViewModel.startArtistMixRadio(artist.name, emptyList(), null)
+            } finally {
+                _launchingRadio.value = null
+            }
+        }
+    }
+
+    /**
+     * Fetches the exact artist's songs using their channel ID (`UC...`) and launches a shuffled
+     * artist playback queue (with a few related tracks mixed in).
+     */
+    fun playArtistShuffle(
+        artist: FeedArtist,
+        playerViewModel: PlayerViewModel,
+        isOnline: Boolean = true,
+    ) {
+        viewModelScope.launch {
+            _launchingRadio.value = artist.name
+            try {
+                val (channelId, resolvedName) = withContext(ioDispatcher) {
+                    if (isOnline) resolveArtistChannel(artist) else (artist.browseId to artist.name)
+                }
+                val artistPage = if (isOnline && channelId != null) {
+                    withContext(ioDispatcher) { runCatching { YouTube.artist(channelId).getOrNull() }.getOrNull() }
+                } else null
+                val trackSection = artistPage?.sections.orEmpty().firstOrNull { it.isTrackList }
+                val pageSongs = (trackSection?.items.orEmpty() +
+                    artistPage?.sections.orEmpty().filterNot { it === trackSection }.flatMap { it.items })
+                    .filterIsInstance<SongItem>()
+                    .filterNot { it.isMusicVideo }
+                    .distinctBy { it.id }
+                    .map { it.toNativeSong() }
+
+                val songs = if (pageSongs.size >= 5 || !isOnline) {
+                    pageSongs
+                } else {
+                    val normTarget = ArtistImageResolver.normalizeName(resolvedName)
+                    val searched = withContext(ioDispatcher) {
+                        runCatching { feedInnerTube.searchSongs(resolvedName, limit = 20) }.getOrDefault(emptyList())
+                    }.filter { track ->
+                        com.unshoo.pixelmusic.data.feed.ArtistHelper.splitArtists(track.artist)
+                            .any { ArtistImageResolver.normalizeName(it) == normTarget }
+                    }.map { it.toSong() }
+                    (pageSongs + searched).distinctBy { it.youtubeId ?: it.id }
+                }
+
+                playerViewModel.playArtistSongsShuffledWithRelated(
+                    artistName = resolvedName,
+                    initialArtistSongs = songs,
+                    songsMoreEndpoint = trackSection?.moreEndpoint,
+                    isOnline = isOnline,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "Failed to shuffle artist %s", artist.name)
+                playerViewModel.playArtistSongsShuffledWithRelated(artist.name, emptyList(), isOnline = isOnline)
             } finally {
                 _launchingRadio.value = null
             }
@@ -378,7 +540,7 @@ class ExploreViewModel @Inject constructor(
     private var initialHomeContinuation: String? = null
 
     companion object {
-        internal const val EXPLORE_CACHE_FILE = "explore_cache_v3.json"
+        internal const val EXPLORE_CACHE_FILE = "explore_cache_v4.json"
         private const val FRESH_IN_MEMORY_TTL_MS = 5 * 60 * 1000L      // 5 min: In-memory fresh window to prevent network requests on frequent visits
         private const val CACHE_TIER_FRESH_MS = 30 * 60 * 1000L        // 0–30 min: Fresh
         private const val CACHE_TIER_STALE_MS = 4 * 60 * 60 * 1000L    // 30 min–4 hours: Stale
@@ -395,6 +557,7 @@ class ExploreViewModel @Inject constructor(
         // Older caches may contain mismatched account data or obfuscated Gson field names.
         runCatching { java.io.File(context.cacheDir, "explore_cache.json").delete() }
         runCatching { java.io.File(context.cacheDir, "explore_cache_v2.json").delete() }
+        runCatching { java.io.File(context.cacheDir, "explore_cache_v3.json").delete() }
         java.io.File(context.cacheDir, EXPLORE_CACHE_FILE)
     }
 
@@ -712,6 +875,7 @@ class ExploreViewModel @Inject constructor(
                             preparedAlbumsForYou = cachedAlbums,
                             preparedOtherHomeSections = cachedOtherSections,
                             preparedYtHomeQuickPicks = cachedYtQuickPicks,
+                            preparedSpeedDialItems = cachedShelves.speedDialItems,
                             preparedDiscoverSongs = cachedDiscoverSongs,
                             preparedChartTracks = cachedChartTracks,
                             preparedChartPlaylistsAndAlbums = cachedChartSummaries
@@ -775,12 +939,14 @@ class ExploreViewModel @Inject constructor(
         val sections: List<HomePage.Section>,
         val kindByTitle: Map<String, HomeShelfClassifier.Kind>,
         val quickPickSongs: List<Song>,
+        val speedDialItems: List<YTItem>,
         val discoverSongs: List<Song>,
     ) {
         fun otherSections(hasAlbums: Boolean): List<HomePage.Section> =
             sections.filter { section ->
                 when (kindByTitle[section.title]) {
                     HomeShelfClassifier.Kind.QUICK_PICKS,
+                    HomeShelfClassifier.Kind.SPEED_DIAL,
                     HomeShelfClassifier.Kind.MUSIC_VIDEOS -> false
                     HomeShelfClassifier.Kind.ALBUMS -> !hasAlbums
                     else -> true
@@ -891,12 +1057,17 @@ class ExploreViewModel @Inject constructor(
             .map { it.toNativeSong() }
             .take(20)
 
+        val speedDialItems = sections
+            .firstOrNull { kinds[it.title] == HomeShelfClassifier.Kind.SPEED_DIAL }
+            ?.items
+            .orEmpty()
+
         val discover = sections
             .filter { kinds[it.title] == HomeShelfClassifier.Kind.DAILY_DISCOVER }
             .flatMap { section -> section.items.filterIsInstance<SongItem>().map { it.toNativeSong() } }
             .distinctBy { it.id }
 
-        return HomeShelves(sections, kinds, quickPicks, discover)
+        return HomeShelves(sections, kinds, quickPicks, speedDialItems, discover)
     }
 
     private data class PreparedExploreData(
@@ -913,6 +1084,7 @@ class ExploreViewModel @Inject constructor(
         val spotlight: FeedSpotlight?,
         val otherSections: List<HomePage.Section>,
         val ytHomeQuickPicks: List<Song>,
+        val speedDialItems: List<YTItem>,
         val discoverSongs: List<Song>,
         val heroItems: List<ExploreHeroItemUiModel> = emptyList(),
         val uiQuickPicks: List<ExploreSongItemUiModel> = emptyList(),
@@ -1462,6 +1634,7 @@ class ExploreViewModel @Inject constructor(
                         spotlight = spotlight,
                         otherSections = otherSections,
                         ytHomeQuickPicks = ytHomeQuickPicks,
+                        speedDialItems = shelves.speedDialItems,
                         discoverSongs = discoverSongs,
                         heroItems = heroItems,
                         uiQuickPicks = uiQuickPicks,
@@ -1513,6 +1686,7 @@ class ExploreViewModel @Inject constructor(
                         preparedSpotlight = prepared.spotlight,
                         preparedOtherHomeSections = prepared.otherSections,
                         preparedYtHomeQuickPicks = prepared.ytHomeQuickPicks,
+                        preparedSpeedDialItems = prepared.speedDialItems,
                         preparedDiscoverSongs = prepared.discoverSongs,
                         isAdvancedExploreEnabled = isAdvancedExploreEnabled
                     )
@@ -2311,6 +2485,176 @@ class ExploreViewModel @Inject constructor(
 
     suspend fun filterOfflineSongs(songs: List<Song>): List<Song> = withContext(ioDispatcher) {
         songs.filter { com.unshoo.pixelmusic.utils.OfflineAudioResolver.hasOfflineAudio(context, it) }
+    }
+
+    private val artistTopTracksCache = ConcurrentHashMap<String, List<YouTubeMusicTrack>>()
+    private val artistTopTracksPermits = Semaphore(3)
+    private val similarShelfCache = ConcurrentHashMap<String, SimilarShelfEnrichment>()
+    private val similarShelfPermits = Semaphore(3)
+
+    /** Seed artist profile (with radio/shuffle endpoints) and related artists for a "Similar to" shelf. */
+    data class SimilarShelfEnrichment(
+        val seedArtist: ArtistItem? = null,
+        val similarArtists: List<ArtistItem> = emptyList(),
+    )
+
+    /**
+     * Enriches a YouTube Music "Similar to {artist}" shelf with the seed artist's radio/shuffle
+     * endpoints and related artist profiles ("Fans might also like") when the shelf itself only
+     * returned playlists/albums.
+     */
+    suspend fun loadSimilarArtistsForShelf(section: HomePage.Section): SimilarShelfEnrichment = withContext(ioDispatcher) {
+        if (!HomeShelfClassifier.isSimilarToShelf(section)) return@withContext SimilarShelfEnrichment()
+        val cacheKey = "${section.endpoint?.browseId.orEmpty()}|${ArtistImageResolver.normalizeName(section.title)}"
+        similarShelfCache[cacheKey]?.let { return@withContext it }
+
+        val existingArtists = section.items.filterIsInstance<ArtistItem>()
+        val result = similarShelfPermits.withPermit {
+            val normTitle = ArtistImageResolver.normalizeName(section.title)
+            val resolvedBrowseId = section.endpoint?.browseId?.takeIf { it.startsWith("UC") }
+                ?: ArtistImageResolver.cached(FeedArtist(section.title)).browseId?.takeIf { it.startsWith("UC") }
+                ?: runCatching { feedInnerTube.searchArtists(section.title, limit = 3) }
+                    .getOrDefault(emptyList())
+                    .firstOrNull { ArtistImageResolver.normalizeName(it.name) == normTitle }
+                    ?.browseId
+                    ?.takeIf { it.startsWith("UC") }
+
+            val artistPage = resolvedBrowseId?.let { browseId ->
+                runCatching { YouTube.artist(browseId).getOrNull() }.getOrNull()
+            }
+
+            val pageSimilarArtists = artistPage?.sections.orEmpty()
+                .flatMap { it.items }
+                .filterIsInstance<ArtistItem>()
+                .distinctBy { it.id }
+                .take(8)
+
+            SimilarShelfEnrichment(
+                seedArtist = artistPage?.artist,
+                similarArtists = (existingArtists + pageSimilarArtists).distinctBy { it.id }.take(10),
+            )
+        }
+        if (result.seedArtist != null || result.similarArtists.isNotEmpty()) {
+            similarShelfCache[cacheKey] = result
+        }
+        result
+    }
+
+    /**
+     * Resolves up to 3 top tracks per artist for the Explore "Artists for You" showcase cards.
+     * Seeds immediately from [seedSongs] already in memory, then fetches missing slots online
+     * with bounded concurrency and in-memory caching so scrolling never triggers repeated calls.
+     */
+    suspend fun loadArtistTopTracks(
+        artists: List<FeedArtist>,
+        seedSongs: List<Song>,
+        online: Boolean,
+        pureYtMusicOnly: Boolean,
+    ): Map<String, List<YouTubeMusicTrack>> = withContext(ioDispatcher) {
+        if (artists.isEmpty()) return@withContext emptyMap()
+        val seededByArtist = buildMap<String, List<YouTubeMusicTrack>> {
+            for (artist in artists.take(10)) {
+                val key = artist.browseId ?: artist.name
+                val normTarget = ArtistImageResolver.normalizeName(artist.name)
+                if (normTarget.isBlank()) {
+                    put(key, emptyList())
+                    continue
+                }
+                val cached = artistTopTracksCache[key]
+                if (!cached.isNullOrEmpty()) {
+                    put(key, cached.take(3))
+                    continue
+                }
+                val matches = seedSongs.asSequence()
+                    .filter { song ->
+                        val artistCandidates = com.unshoo.pixelmusic.data.feed.ArtistHelper.splitArtists(song.artist) +
+                            song.displayArtist
+                        artistCandidates.any { candidate ->
+                            ArtistImageResolver.normalizeName(candidate) == normTarget
+                        }
+                    }
+                    .map { song ->
+                        YouTubeMusicTrack(
+                            videoId = song.youtubeId ?: song.id.removePrefix("youtube_"),
+                            title = song.title,
+                            artist = song.displayArtist.ifBlank { artist.name },
+                            album = song.album,
+                            artworkUrl = song.albumArtUriString,
+                            isVideo = ContentFilterUtils.isVideoSong(song),
+                        )
+                    }
+                    .filter { it.videoId.isNotBlank() && (!pureYtMusicOnly || !it.isVideo) }
+                    .distinctBy { it.videoId }
+                    .take(3)
+                    .toList()
+                put(key, matches)
+            }
+        }
+        if (!online) return@withContext seededByArtist
+
+        val resolved = LinkedHashMap<String, List<YouTubeMusicTrack>>(seededByArtist)
+        coroutineScope {
+            artists.take(10).mapNotNull { artist ->
+                val key = artist.browseId ?: artist.name
+                val existing = seededByArtist[key].orEmpty()
+                if (existing.size >= 3) return@mapNotNull null
+                async {
+                    val fetched = artistTopTracksPermits.withPermit {
+                        val fromArtistPage = artist.browseId
+                            ?.takeIf { it.startsWith("UC") }
+                            ?.let { browseId ->
+                                runCatching { YouTube.artist(browseId).getOrNull() }.getOrNull()
+                                    ?.sections
+                                    ?.let { sections ->
+                                        sections.firstOrNull { it.isTrackList }?.items.orEmpty() +
+                                            sections.filterNot { it.isTrackList }.flatMap { it.items }
+                                    }
+                                    ?.filterIsInstance<SongItem>()
+                                    ?.filter { !pureYtMusicOnly || (!it.isMusicVideo && !ContentFilterUtils.isVideoTitle(it.title)) }
+                                    ?.map { item ->
+                                        YouTubeMusicTrack(
+                                            videoId = item.id,
+                                            title = item.title,
+                                            artist = item.artists.joinToString { it.name }.ifBlank { artist.name },
+                                            album = item.album?.name,
+                                            artworkUrl = item.thumbnail,
+                                            isVideo = item.isMusicVideo,
+                                        )
+                                    }
+                                    .orEmpty()
+                            }
+                            .orEmpty()
+
+                        val candidateList = if (fromArtistPage.size >= 3) {
+                            fromArtistPage
+                        } else {
+                            val normTarget = ArtistImageResolver.normalizeName(artist.name)
+                            val searched = runCatching {
+                                feedInnerTube.searchSongs("${artist.name} songs", limit = 6)
+                            }.getOrDefault(emptyList())
+                                .filter { !pureYtMusicOnly || (!it.isVideo && !ContentFilterUtils.isVideoTitle(it.title)) }
+                            val matching = searched.filter { track ->
+                                com.unshoo.pixelmusic.data.feed.ArtistHelper.splitArtists(track.artist)
+                                    .any { ArtistImageResolver.normalizeName(it) == normTarget }
+                            }
+                            fromArtistPage + matching.ifEmpty { searched }
+                        }
+
+                        (existing + candidateList)
+                            .filter { it.videoId.isNotBlank() }
+                            .distinctBy { it.videoId }
+                            .take(3)
+                    }
+                    if (fetched.isNotEmpty()) {
+                        artistTopTracksCache[key] = fetched
+                    }
+                    key to fetched
+                }
+            }.awaitAll().forEach { (key, tracks) ->
+                resolved[key] = tracks
+            }
+        }
+        resolved
     }
 }
 
