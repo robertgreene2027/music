@@ -4,103 +4,40 @@
 )
 package com.unshoo.pixelmusic.presentation.screens
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.saveable.rememberSaveable
-import com.unshoo.pixelmusic.ui.theme.ExpressiveSprings
-import com.unshoo.pixelmusic.ui.theme.fastSpatial
-import com.unshoo.pixelmusic.ui.theme.defaultEffects
-import com.unshoo.pixelmusic.presentation.screens.expressive.ScallopFlowerShape
 import com.unshoo.pixelmusic.utils.ContentFilterUtils
-import androidx.compose.foundation.background
 import androidx.compose.material3.ContainedLoadingIndicator
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.filled.Album
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.NewReleases
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.TrendingUp
-import androidx.compose.material.icons.filled.Whatshot
-import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -124,20 +61,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -150,35 +76,20 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.navigation.NavController
-import coil.compose.AsyncImage
 import com.unshoo.pixelmusic.R
 import com.unshoo.pixelmusic.data.feed.FeedAlbum
 import com.unshoo.pixelmusic.data.feed.FeedArtist
 import com.unshoo.pixelmusic.data.feed.FeedMix
-import com.unshoo.pixelmusic.data.feed.FeedQuickTile
-import com.unshoo.pixelmusic.data.feed.FeedSpotlight
-import com.unshoo.pixelmusic.data.feed.FriendEntry
 import com.unshoo.pixelmusic.data.feed.GeneratedTrack
-import com.unshoo.pixelmusic.data.feed.ImageDto
 import com.unshoo.pixelmusic.data.feed.RecentTrack
 import com.unshoo.pixelmusic.data.feed.RecentTrackArtistRef
 import com.unshoo.pixelmusic.data.feed.YouTubeMusicTrack
 import com.unshoo.pixelmusic.data.feed.HomeShelfClassifier
 import com.unshoo.pixelmusic.data.feed.toSong
-import com.unshoo.pixelmusic.data.model.Playlist
 import com.unshoo.pixelmusic.data.model.Song
 import com.unshoo.pixelmusic.presentation.components.MiniPlayerHeight
-import com.unshoo.pixelmusic.presentation.components.PlayingWaveBars
 import com.unshoo.pixelmusic.presentation.components.PlaylistBottomSheet
 import com.unshoo.pixelmusic.presentation.components.QuickPicksSection
-import com.unshoo.pixelmusic.presentation.components.SmartImage
-import com.unshoo.pixelmusic.presentation.components.SmartImageCardTargetSize
-import com.unshoo.pixelmusic.presentation.components.SmartImageListTargetSize
-import com.unshoo.pixelmusic.presentation.components.SmartImageCompactListTargetSize
-import com.unshoo.pixelmusic.presentation.components.SmartImageIntermediateTargetSize
-import com.unshoo.pixelmusic.presentation.components.SmartImageExploreCardTargetSize
-import com.unshoo.pixelmusic.presentation.components.SmartImageLargeCardTargetSize
-import com.unshoo.pixelmusic.presentation.components.bounceClick
 import com.unshoo.pixelmusic.presentation.components.explore.ExploreCardItem
 import com.unshoo.pixelmusic.presentation.components.explore.ExploreArtistCircleRail
 import com.unshoo.pixelmusic.presentation.components.explore.ExploreArtistFeatureRail
@@ -204,14 +115,10 @@ import com.unshoo.pixelmusic.presentation.components.SongInfoBottomSheet
 import com.unshoo.pixelmusic.presentation.navigation.Screen
 import com.unshoo.pixelmusic.presentation.navigation.navigateSafely
 import com.unshoo.pixelmusic.presentation.navigation.navigateToTopLevelSafely
-import com.unshoo.pixelmusic.presentation.utils.itemsUnique
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import com.unshoo.pixelmusic.presentation.viewmodel.ExploreViewModel
-import com.unshoo.pixelmusic.presentation.viewmodel.FeedUiState
-import com.unshoo.pixelmusic.presentation.viewmodel.PlayerSheetState
 import com.unshoo.pixelmusic.presentation.viewmodel.PlayerViewModel
 import com.unshoo.pixelmusic.presentation.viewmodel.PlaylistViewModel
 import com.unshoo.pixelmusic.presentation.viewmodel.QuickPicksViewModel
@@ -391,8 +298,6 @@ fun ExploreScreen(
         lastSelectedCategory = selectedCategory
     }
 
-    val isAdvancedExplore = exploreUiState.isAdvancedExploreEnabled
-
     // Artists for you: Pre-computed online artists -> Local topArtists / library artists strictly when offline
     val artistsForYou = remember(
         isEffectivelyOnline, exploreUiState.preparedArtistsForYou,
@@ -430,8 +335,6 @@ fun ExploreScreen(
     }
 
     val chartTracks = exploreUiState.preparedChartTracks.ifEmpty { feedData.charts }
-
-    val chartPlaylistsAndAlbums = exploreUiState.preparedChartPlaylistsAndAlbums
 
     val chartVideoIds = remember(chartTracks) {
         chartTracks.mapNotNull { it.videoId.takeIf(String::isNotBlank) }.toSet()
@@ -473,17 +376,6 @@ fun ExploreScreen(
         } else {
             tracks
         }
-    }
-
-    val spotlight = exploreUiState.preparedSpotlight ?: feedData.spotlight ?: artistsForYou.firstOrNull()?.let { artist ->
-        val trackTitle = quickPicks.firstOrNull { it.artist.contains(artist.name, ignoreCase = true) }?.title
-        FeedSpotlight(
-            artistName = artist.name,
-            artworkUrl = artist.artworkUrl,
-            browseId = artist.browseId,
-            description = "Spotlight Artist",
-            topTrackTitle = trackTitle
-        )
     }
 
     val albumsForYou = remember(exploreUiState.preparedAlbumsForYou, localAlbums, isLocalMode, isEffectivelyOnline) {
@@ -601,25 +493,21 @@ fun ExploreScreen(
     val speedDialSongs = allFeed.speedDial
 
     val ytSpeedDialItems = exploreUiState.preparedSpeedDialItems
-    // Warm the tinted cards' colours in page order, so cards are already coloured when they
-    // scroll in (no per-card colour work while scrolling).
-    val cardArtworkUrls = remember(allFeed, ytSpeedDialItems, mixesToDisplay, artistsForYou, albumsForYou, chartPlaylistsAndAlbums, recentlyAddedToDisplay) {
-        buildList {
-            ytSpeedDialItems.forEach { add(it.thumbnail) }
-            allFeed.speedDial.forEach { add(it.albumArtUriString) }
-            mixesToDisplay.forEach { add(it.seed.artworkUrl) }
-            allFeed.because.forEach { add(it.artworkUrl) }
-            artistsForYou.forEach { add(it.artworkUrl) }
-            allFeed.freshFinds.forEach { add(it.artworkUrl) }
-            recentlyAddedToDisplay.forEach { add(it.albumArtUriString) }
-            allFeed.jumpBackIn.forEach { add(it.artworkUrl) }
-            albumsForYou.forEach { add(it.artworkUrl) }
-            chartPlaylistsAndAlbums.take(10).forEach { add(it.artworkUrl) }
-            allFeed.heavyRotation.forEach { add(it.artworkUrl) }
-        }.filterNotNull().filter { it.isNotBlank() }
+    val paletteStyle by playerViewModel.albumArtPaletteStyle.collectAsStateWithLifecycle()
+    // Warm only above-the-fold card ARGB colors (no HCT warm-up, no 96-URL flood competing with SmartImage).
+    val cardArtworkUrls = remember(allFeed.quickPicks, ytSpeedDialItems, allFeed.speedDial, mixesToDisplay) {
+        buildList(capacity = 16) {
+            allFeed.quickPicks.take(6).forEach { it.albumArtUriString?.takeIf(String::isNotBlank)?.let(this::add) }
+            ytSpeedDialItems.take(6).forEach { it.thumbnail?.takeIf(String::isNotBlank)?.let(this::add) }
+            allFeed.speedDial.take(6).forEach { it.albumArtUriString?.takeIf(String::isNotBlank)?.let(this::add) }
+            mixesToDisplay.take(4).forEach { it.seed.artworkUrl?.takeIf(String::isNotBlank)?.let(this::add) }
+        }.distinct().take(12)
     }
     LaunchedEffect(cardArtworkUrls) {
-        com.unshoo.pixelmusic.presentation.components.explore.prefetchExploreCardColors(context, cardArtworkUrls)
+        com.unshoo.pixelmusic.presentation.components.explore.prefetchExploreCardColors(
+            context = context,
+            artworkUrls = cardArtworkUrls,
+        )
     }
     val speedDialAlbums = remember(albumsForYou) {
         albumsForYou.filter { !it.browseId.isNullOrBlank() }.take(2)
@@ -878,7 +766,6 @@ fun ExploreScreen(
     val strJumpBackIn = stringResource(R.string.explore_section_jump_back_in)
     val strFavorites = stringResource(R.string.explore_section_favorites_to_revisit)
 
-    val paletteStyle by playerViewModel.albumArtPaletteStyle.collectAsStateWithLifecycle()
     // Explore cards take their colours the way the player does (Settings › palette style).
     androidx.compose.runtime.CompositionLocalProvider(
         com.unshoo.pixelmusic.presentation.components.explore.LocalExplorePaletteStyle provides paletteStyle
@@ -1255,8 +1142,11 @@ fun ExploreScreen(
                             when (ytShelfKind(section, items)) {
                                 YtShelfKind.STACK -> {
                                     val tracks = items.filterIsInstance<SongItem>().map { it.toFeedTrack() }
+                                    val isDailyDiscover = section.title.contains("daily discover", ignoreCase = true) ||
+                                        HomeShelfClassifier.classify(section) == HomeShelfClassifier.Kind.DAILY_DISCOVER
                                     val style = when {
                                         section.title.contains("video", ignoreCase = true) -> SongShelfStyle.VIDEO
+                                        isDailyDiscover -> SongShelfStyle.SQUARE
                                         else -> null
                                     }
                                     stackShelf(
@@ -1366,41 +1256,53 @@ fun ExploreScreen(
                                     }
                                 }
                                 YtShelfKind.ARTIST_SPOTLIGHT -> {
-                                    val orderedItems = items.distinctBy { "${it::class.simpleName}:${it.id}" }
-                                    val songFeedTracks = orderedItems.filterIsInstance<SongItem>().map { it.toFeedTrack() }
-                                    val cachedPhoto = com.unshoo.pixelmusic.data.feed.ArtistImageResolver.cached(
-                                        FeedArtist(section.title, section.endpoint?.browseId, section.thumbnail)
-                                    ).artworkUrl
-                                    val artistThumb = section.thumbnail ?: cachedPhoto ?: songFeedTracks.firstOrNull()?.artworkUrl
-                                    val artistId = section.endpoint?.browseId?.takeIf { it.startsWith("UC") }
-                                    val artistSeed = artistId?.let { id ->
-                                        ArtistItem(id = id, title = section.title, thumbnail = artistThumb, shuffleEndpoint = null, radioEndpoint = null)
-                                    }
-                                    val spotlightCards = orderedItems.map { item ->
-                                        when (item) {
-                                            is AlbumItem, is PlaylistItem -> {
-                                                val active = currentSongId != null && (queueName == item.title || queueName == "${item.title} Radio")
-                                                ytCard(item, includeTypeLabel = true).copy(isCurrent = active, isPlaying = active && isPlaying)
-                                            }
-                                            else -> ytCard(item, includeTypeLabel = true)
-                                        }
-                                    }
-                                    val onShelfSeeAll: () -> Unit = {
-                                        if (artistId != null) openBrowseId(artistId)
-                                        else sheetSpec = ExploreSheetSpec(section.title, spotlightCards, false) { i ->
-                                            openYtItem(orderedItems[i], orderedItems, section.title, false)
-                                        }
-                                    }
-                                    val onSpotlightClick: (Int) -> Unit = { i ->
-                                        val target = orderedItems[i]
-                                        if (target is SongItem) {
-                                            val trackIdx = songFeedTracks.indexOfFirst { it.videoId == target.id }.coerceAtLeast(0)
-                                            exploreViewModel.playTracksQueue(songFeedTracks, trackIdx, playerViewModel, section.title)
-                                        } else {
-                                            openYtItem(target, orderedItems, section.title, false)
-                                        }
-                                    }
                                     item(key = key, contentType = "artist_spotlight_shelf") {
+                                        val orderedItems = remember(items) {
+                                            items.distinctBy { "${it::class.simpleName}:${it.id}" }
+                                        }
+                                        val songFeedTracks = remember(orderedItems) {
+                                            orderedItems.filterIsInstance<SongItem>().map { it.toFeedTrack() }
+                                        }
+                                        val artistThumb = remember(section.title, section.endpoint?.browseId, section.thumbnail, songFeedTracks) {
+                                            val cachedPhoto = com.unshoo.pixelmusic.data.feed.ArtistImageResolver.cached(
+                                                FeedArtist(section.title, section.endpoint?.browseId, section.thumbnail)
+                                            ).artworkUrl
+                                            section.thumbnail ?: cachedPhoto ?: songFeedTracks.firstOrNull()?.artworkUrl
+                                        }
+                                        val artistId = remember(section.endpoint?.browseId) {
+                                            section.endpoint?.browseId?.takeIf { it.startsWith("UC") }
+                                        }
+                                        val artistSeed = remember(artistId, section.title, artistThumb) {
+                                            artistId?.let { id ->
+                                                ArtistItem(id = id, title = section.title, thumbnail = artistThumb, shuffleEndpoint = null, radioEndpoint = null)
+                                            }
+                                        }
+                                        val spotlightCards = remember(orderedItems, currentSongId, isPlaying, queueName) {
+                                            orderedItems.map { item ->
+                                                when (item) {
+                                                    is AlbumItem, is PlaylistItem -> {
+                                                        val active = currentSongId != null && (queueName == item.title || queueName == "${item.title} Radio")
+                                                        ytCard(item, includeTypeLabel = true).copy(isCurrent = active, isPlaying = active && isPlaying)
+                                                    }
+                                                    else -> ytCard(item, includeTypeLabel = true)
+                                                }
+                                            }
+                                        }
+                                        val onShelfSeeAll: () -> Unit = {
+                                            if (artistId != null) openBrowseId(artistId)
+                                            else sheetSpec = ExploreSheetSpec(section.title, spotlightCards, false) { i ->
+                                                openYtItem(orderedItems[i], orderedItems, section.title, false)
+                                            }
+                                        }
+                                        val onSpotlightClick: (Int) -> Unit = { i ->
+                                            val target = orderedItems[i]
+                                            if (target is SongItem) {
+                                                val trackIdx = songFeedTracks.indexOfFirst { it.videoId == target.id }.coerceAtLeast(0)
+                                                exploreViewModel.playTracksQueue(songFeedTracks, trackIdx, playerViewModel, section.title)
+                                            } else {
+                                                openYtItem(target, orderedItems, section.title, false)
+                                            }
+                                        }
                                         ExploreSimilarShelfHeader(
                                             strapline = section.label ?: "You might like",
                                             title = section.title,
@@ -1415,35 +1317,9 @@ fun ExploreScreen(
                                         ExploreArtistFeatureRail(
                                             items = spotlightCards,
                                             onItemClick = onSpotlightClick,
-                                            onItemPlayClick = { i ->
-                                                when (val target = orderedItems[i]) {
-                                                    is SongItem -> {
-                                                        if (currentSongId == "youtube_${target.id}") {
-                                                            playerViewModel.playPause()
-                                                        } else {
-                                                            val trackIdx = songFeedTracks.indexOfFirst { it.videoId == target.id }.coerceAtLeast(0)
-                                                            exploreViewModel.playTracksQueue(songFeedTracks, trackIdx, playerViewModel, section.title)
-                                                        }
-                                                    }
-                                                    is PlaylistItem -> {
-                                                        val active = currentSongId != null && (queueName == target.title || queueName == "${target.title} Radio")
-                                                        if (active) playerViewModel.playPause()
-                                                        else playerViewModel.playRadio(
-                                                            target.playEndpoint ?: unshoo.ianshulyadav.pixelmusic.innertube.models.WatchEndpoint(playlistId = target.id),
-                                                            target.title,
-                                                        )
-                                                    }
-                                                    is AlbumItem -> {
-                                                        val active = currentSongId != null && (queueName == target.title || queueName == "${target.title} Radio")
-                                                        if (active) playerViewModel.playPause()
-                                                        else playerViewModel.playRadio(
-                                                            unshoo.ianshulyadav.pixelmusic.innertube.models.WatchEndpoint(playlistId = target.playlistId),
-                                                            target.title,
-                                                        )
-                                                    }
-                                                    is ArtistItem -> playYtArtistRadio(target, target.title, target.thumbnail)
-                                                }
-                                            },
+                                            onShuffleClick = if (songFeedTracks.isNotEmpty()) {
+                                                { playerViewModel.playSongsShuffled(songFeedTracks.map { it.toSong() }, queueName = section.title) }
+                                            } else null,
                                             isItemLongClickable = { i -> orderedItems.getOrNull(i) is SongItem },
                                             onItemLongClick = { i ->
                                                 val target = orderedItems.getOrNull(i) as? SongItem
@@ -1457,30 +1333,46 @@ fun ExploreScreen(
                                     }
                                 }
                                 YtShelfKind.MIX -> {
-                                    val mixCards = items.map { item ->
-                                        val base = ytCard(item)
-                                        val active = currentSongId != null && (queueName == item.title || queueName == "${item.title} Radio")
-                                        base.copy(isCurrent = active, isPlaying = active && isPlaying)
+                                    item(key = key, contentType = "mix_shelf") {
+                                        val mixCards = remember(items, currentSongId, isPlaying, queueName) {
+                                            items.map { item ->
+                                                val base = ytCard(item)
+                                                val active = currentSongId != null && (queueName == item.title || queueName == "${item.title} Radio")
+                                                base.copy(isCurrent = active, isPlaying = active && isPlaying)
+                                            }
+                                        }
+                                        val onMixClick: (Int) -> Unit = { i -> openYtItem(items[i], items, section.title, false) }
+                                        ExploreShelfHeader(
+                                            title = section.title,
+                                            action = ExploreHeaderAction.SeeAll(
+                                                seeAll ?: { sheetSpec = ExploreSheetSpec(section.title, mixCards, false, onClick = onMixClick) }
+                                            ),
+                                        )
+                                        ExploreVinylMixRail(
+                                            items = mixCards,
+                                            onItemClick = onMixClick,
+                                            onItemPlayClick = { i ->
+                                                val target = items[i]
+                                                val active = currentSongId != null && (queueName == target.title || queueName == "${target.title} Radio")
+                                                if (active) playerViewModel.playPause()
+                                                else openYtItem(target, items, section.title, true)
+                                            },
+                                        )
                                     }
-                                    mixShelf(
-                                        key = key,
-                                        title = section.title,
-                                        cards = mixCards,
-                                        onSeeAll = seeAll,
-                                        // Tapping a "Mixed for you" card opens the playlist directly.
-                                        onClick = { i -> openYtItem(items[i], items, section.title, false) },
-                                        // Play/Pause morphing button toggles playback or starts the mix right from the card.
-                                        onPlayClick = { i ->
-                                            val target = items[i]
-                                            val active = currentSongId != null && (queueName == target.title || queueName == "${target.title} Radio")
-                                            if (active) playerViewModel.playPause()
-                                            else openYtItem(target, items, section.title, true)
-                                        },
-                                    )
                                 }
-                                YtShelfKind.TILES -> albumShelf(key, section.title, items.map { ytCard(it) }, seeAll, { i ->
-                                    openYtItem(items[i], items, section.title, false)
-                                })
+                                YtShelfKind.TILES -> {
+                                    item(key = key, contentType = "tile_shelf") {
+                                        val tileCards = remember(items, currentSongId, isPlaying) { items.map { ytCard(it) } }
+                                        val onTileClick: (Int) -> Unit = { i -> openYtItem(items[i], items, section.title, false) }
+                                        ExploreShelfHeader(
+                                            title = section.title,
+                                            action = ExploreHeaderAction.SeeAll(
+                                                seeAll ?: { sheetSpec = ExploreSheetSpec(section.title, tileCards, false, onClick = onTileClick) }
+                                            ),
+                                        )
+                                        ExploreTintedTileRail(items = tileCards, onItemClick = onTileClick)
+                                    }
+                                }
                             }
                         }
 
@@ -1590,47 +1482,69 @@ fun ExploreScreen(
                             }
 
                             // 2. Mixes to explore
-                            mixShelf(
-                                key = "feed_mixes",
-                                title = strMixes,
-                                cards = mixesToDisplay.map { mix ->
-                                    val cleanArtist = mix.title.trim().replace(Regex("""(?i)\s+(mix|radio|essentials|station)$"""), "").trim()
-                                    val active = currentSongId != null && (
-                                        currentSongId == "youtube_${mix.seed.videoId}" ||
-                                            queueName == mix.title ||
-                                            (cleanArtist.isNotBlank() && queueName.equals("$cleanArtist Radio", ignoreCase = true))
-                                        )
-                                    trackCard(mix.seed.videoId, mix.title, strArtistRadio, mix.seed.artworkUrl, "youtube_${mix.seed.videoId}")
-                                        .copy(isCurrent = active, isPlaying = active && isPlaying)
-                                },
-                                onSeeAll = null,
-                                onClick = { i -> exploreViewModel.playMix(mixesToDisplay[i], playerViewModel) },
-                                onPlayClick = { i ->
-                                    val mix = mixesToDisplay[i]
-                                    val cleanArtist = mix.title.trim().replace(Regex("""(?i)\s+(mix|radio|essentials|station)$"""), "").trim()
-                                    val active = currentSongId != null && (
-                                        currentSongId == "youtube_${mix.seed.videoId}" ||
-                                            queueName == mix.title ||
-                                            (cleanArtist.isNotBlank() && queueName.equals("$cleanArtist Radio", ignoreCase = true))
-                                        )
-                                    if (active) playerViewModel.playPause()
-                                    else exploreViewModel.playMix(mix, playerViewModel)
-                                },
-                            )
+                            if (mixesToDisplay.isNotEmpty()) {
+                                item(key = "feed_mixes", contentType = "mix_shelf") {
+                                    val mixCards = remember(mixesToDisplay, currentSongId, isPlaying, queueName, strArtistRadio) {
+                                        mixesToDisplay.map { mix ->
+                                            val cleanArtist = mix.title.trim().replace(MixSuffixRegex, "").trim()
+                                            val active = currentSongId != null && (
+                                                currentSongId == "youtube_${mix.seed.videoId}" ||
+                                                    queueName == mix.title ||
+                                                    (cleanArtist.isNotBlank() && queueName.equals("$cleanArtist Radio", ignoreCase = true))
+                                                )
+                                            trackCard(mix.seed.videoId, mix.title, strArtistRadio, mix.seed.artworkUrl, "youtube_${mix.seed.videoId}")
+                                                .copy(isCurrent = active, isPlaying = active && isPlaying)
+                                        }
+                                    }
+                                    val onMixClick: (Int) -> Unit = { i -> exploreViewModel.playMix(mixesToDisplay[i], playerViewModel) }
+                                    ExploreShelfHeader(
+                                        title = strMixes,
+                                        action = ExploreHeaderAction.SeeAll {
+                                            sheetSpec = ExploreSheetSpec(strMixes, mixCards, false, onClick = onMixClick)
+                                        }
+                                    )
+                                    ExploreVinylMixRail(
+                                        items = mixCards,
+                                        onItemClick = onMixClick,
+                                        onItemPlayClick = { i ->
+                                            val mix = mixesToDisplay[i]
+                                            val cleanArtist = mix.title.trim().replace(MixSuffixRegex, "").trim()
+                                            val active = currentSongId != null && (
+                                                currentSongId == "youtube_${mix.seed.videoId}" ||
+                                                    queueName == mix.title ||
+                                                    (cleanArtist.isNotBlank() && queueName.equals("$cleanArtist Radio", ignoreCase = true))
+                                                )
+                                            if (active) playerViewModel.playPause()
+                                            else exploreViewModel.playMix(mix, playerViewModel)
+                                        },
+                                    )
+                                }
+                            }
 
                             // 3. Because you listened
                             feedData.becauseYouListenTo?.takeIf { allFeed.because.isNotEmpty() }?.let { section ->
                                 val tracks = allFeed.because
-                                stackShelf(
-                                    "because_you_listen_to", section.title, section.subtitle,
-                                    tracks.map { trackCard(it.videoId, it.title, it.artist, it.artworkUrl, "youtube_${it.videoId}") },
-                                    onPlayAll = { exploreViewModel.playTracksQueue(tracks, 0, playerViewModel, section.title) },
-                                    onClick = { i -> exploreViewModel.playTracksQueue(tracks, i, playerViewModel, section.title) },
-                                    onLongClick = { i ->
+                                val becauseStyle = if (songShelfCount++ % 2 == 0) SongShelfStyle.LIST else SongShelfStyle.SQUARE
+                                item(key = "because_you_listen_to", contentType = "stack_shelf_${becauseStyle.name}") {
+                                    val cards = remember(tracks, currentSongId, isPlaying) {
+                                        tracks.map { trackCard(it.videoId, it.title, it.artist, it.artworkUrl, "youtube_${it.videoId}") }
+                                    }
+                                    val onClick: (Int) -> Unit = { i -> exploreViewModel.playTracksQueue(tracks, i, playerViewModel, section.title) }
+                                    val onLongClick: (Int) -> Unit = { i ->
                                         playerViewModel.selectSongForInfo(tracks[i].toSong())
                                         showSongInfoBottomSheet = true
                                     }
-                                )
+                                    ExploreShelfHeader(
+                                        title = section.title,
+                                        subtitle = section.subtitle,
+                                        action = ExploreHeaderAction.PlayAll { exploreViewModel.playTracksQueue(tracks, 0, playerViewModel, section.title) }
+                                    )
+                                    when (becauseStyle) {
+                                        SongShelfStyle.LIST -> ExploreTrackStackRail(items = cards, onItemClick = onClick, onItemLongClick = onLongClick)
+                                        SongShelfStyle.SQUARE -> ExploreSquareCardRail(items = cards, onItemClick = onClick, onItemLongClick = onLongClick)
+                                        SongShelfStyle.VIDEO -> ExploreVideoCardRail(items = cards, onItemClick = onClick, onItemLongClick = onLongClick)
+                                    }
+                                }
                             }
 
                             // 4. From the community
@@ -1722,54 +1636,89 @@ fun ExploreScreen(
 
                             // 8. Jump back in
                             val jump = allFeed.jumpBackIn
-                            val resolveJump: () -> List<Song> = {
-                                jump.mapNotNull { exploreUiState.localSongs[it.url] ?: playerViewModel.findSongById(it.url) }
-                            }
-                            stackShelf(
-                                "feed_jump_back_in", strJumpBackIn, null,
-                                jump.map { track ->
-                                    val local = exploreUiState.localSongs[track.url]
-                                    trackCard(track.url.ifBlank { track.name }, track.name, track.artist.displayName, track.artworkUrl ?: local?.albumArtUriString, local?.id ?: track.toSong().id)
-                                },
-                                onPlayAll = {
-                                    val allLocal = resolveJump()
-                                    if (allLocal.isNotEmpty()) playerViewModel.playSongs(allLocal, allLocal.first(), queueName = "Jump Back In")
-                                    else exploreViewModel.playRecentQueue(jump, 0, playerViewModel)
-                                },
-                                onClick = { i ->
-                                    val localSong = exploreUiState.localSongs[jump[i].url] ?: playerViewModel.findSongById(jump[i].url)
-                                    if (localSong != null) playerViewModel.playSongs(resolveJump(), localSong, queueName = "Jump Back In")
-                                    else exploreViewModel.playRecentQueue(jump, i, playerViewModel)
-                                },
-                                onLongClick = { i ->
-                                    val track = jump[i]
-                                    playerViewModel.selectSongForInfo(
-                                        exploreUiState.localSongs[track.url] ?: playerViewModel.findSongById(track.url) ?: track.toSong()
+                            if (jump.isNotEmpty()) {
+                                val jumpStyle = if (songShelfCount++ % 2 == 0) SongShelfStyle.LIST else SongShelfStyle.SQUARE
+                                item(key = "feed_jump_back_in", contentType = "stack_shelf_${jumpStyle.name}") {
+                                    val resolveJump: () -> List<Song> = {
+                                        jump.mapNotNull { exploreUiState.localSongs[it.url] ?: playerViewModel.findSongById(it.url) }
+                                    }
+                                    val cards = remember(jump, exploreUiState.localSongs, currentSongId, isPlaying) {
+                                        jump.map { track ->
+                                            val local = exploreUiState.localSongs[track.url]
+                                            trackCard(track.url.ifBlank { track.name }, track.name, track.artist.displayName, track.artworkUrl ?: local?.albumArtUriString, local?.id ?: track.toSong().id)
+                                        }
+                                    }
+                                    val onClick: (Int) -> Unit = { i ->
+                                        val localSong = exploreUiState.localSongs[jump[i].url] ?: playerViewModel.findSongById(jump[i].url)
+                                        if (localSong != null) playerViewModel.playSongs(resolveJump(), localSong, queueName = "Jump Back In")
+                                        else exploreViewModel.playRecentQueue(jump, i, playerViewModel)
+                                    }
+                                    val onLongClick: (Int) -> Unit = { i ->
+                                        val track = jump[i]
+                                        playerViewModel.selectSongForInfo(
+                                            exploreUiState.localSongs[track.url] ?: playerViewModel.findSongById(track.url) ?: track.toSong()
+                                        )
+                                        showSongInfoBottomSheet = true
+                                    }
+                                    ExploreShelfHeader(
+                                        title = strJumpBackIn,
+                                        action = ExploreHeaderAction.PlayAll {
+                                            val allLocal = resolveJump()
+                                            if (allLocal.isNotEmpty()) playerViewModel.playSongs(allLocal, allLocal.first(), queueName = "Jump Back In")
+                                            else exploreViewModel.playRecentQueue(jump, 0, playerViewModel)
+                                        }
                                     )
-                                    showSongInfoBottomSheet = true
+                                    when (jumpStyle) {
+                                        SongShelfStyle.LIST -> ExploreTrackStackRail(items = cards, onItemClick = onClick, onItemLongClick = onLongClick)
+                                        SongShelfStyle.SQUARE -> ExploreSquareCardRail(items = cards, onItemClick = onClick, onItemLongClick = onLongClick)
+                                        SongShelfStyle.VIDEO -> ExploreVideoCardRail(items = cards, onItemClick = onClick, onItemLongClick = onLongClick)
+                                    }
                                 }
-                            )
+                            }
 
                             // 9. Albums for you
-                            albumShelf(
-                                "feed_albums", strAlbumsForYou,
-                                albumsForYou.map { ExploreCardItem(it.browseId ?: it.title, it.title, it.artist, it.artworkUrl) },
-                                null,
-                                { i -> albumsForYou[i].browseId?.takeIf { it.isNotBlank() }?.let { navController.navigateSafely(Screen.AlbumDetail.createRoute(it)) } }
-                            )
+                            if (albumsForYou.isNotEmpty()) {
+                                item(key = "feed_albums", contentType = "tile_shelf") {
+                                    val cards = remember(albumsForYou) {
+                                        albumsForYou.map { ExploreCardItem(it.browseId ?: it.title, it.title, it.artist, it.artworkUrl) }
+                                    }
+                                    val onClick: (Int) -> Unit = { i ->
+                                        albumsForYou[i].browseId?.takeIf { it.isNotBlank() }?.let {
+                                            navController.navigateSafely(Screen.AlbumDetail.createRoute(it))
+                                        }
+                                    }
+                                    ExploreShelfHeader(
+                                        title = strAlbumsForYou,
+                                        action = ExploreHeaderAction.SeeAll { sheetSpec = ExploreSheetSpec(strAlbumsForYou, cards, false, onClick = onClick) }
+                                    )
+                                    ExploreTintedTileRail(items = cards, onItemClick = onClick)
+                                }
+                            }
 
                             // 11. Favorites to revisit
                             val heavy = allFeed.heavyRotation
-                            stackShelf(
-                                "feed_heavy_rotation", strFavorites, null,
-                                heavy.map { trackCard(it.key, it.name, it.artist, it.artworkUrl, it.toSong().id) },
-                                onPlayAll = { exploreViewModel.playGeneratedQueue(heavy, 0, playerViewModel, "Heavy Rotation") },
-                                onClick = { i -> exploreViewModel.playGeneratedQueue(heavy, i, playerViewModel, "Heavy Rotation") },
-                                onLongClick = { i ->
-                                    playerViewModel.selectSongForInfo(heavy[i].toSong())
-                                    showSongInfoBottomSheet = true
+                            if (heavy.isNotEmpty()) {
+                                val heavyStyle = if (songShelfCount++ % 2 == 0) SongShelfStyle.LIST else SongShelfStyle.SQUARE
+                                item(key = "feed_heavy_rotation", contentType = "stack_shelf_${heavyStyle.name}") {
+                                    val cards = remember(heavy, currentSongId, isPlaying) {
+                                        heavy.map { trackCard(it.key, it.name, it.artist, it.artworkUrl, it.toSong().id) }
+                                    }
+                                    val onClick: (Int) -> Unit = { i -> exploreViewModel.playGeneratedQueue(heavy, i, playerViewModel, "Heavy Rotation") }
+                                    val onLongClick: (Int) -> Unit = { i ->
+                                        playerViewModel.selectSongForInfo(heavy[i].toSong())
+                                        showSongInfoBottomSheet = true
+                                    }
+                                    ExploreShelfHeader(
+                                        title = strFavorites,
+                                        action = ExploreHeaderAction.PlayAll { exploreViewModel.playGeneratedQueue(heavy, 0, playerViewModel, "Heavy Rotation") }
+                                    )
+                                    when (heavyStyle) {
+                                        SongShelfStyle.LIST -> ExploreTrackStackRail(items = cards, onItemClick = onClick, onItemLongClick = onLongClick)
+                                        SongShelfStyle.SQUARE -> ExploreSquareCardRail(items = cards, onItemClick = onClick, onItemLongClick = onLongClick)
+                                        SongShelfStyle.VIDEO -> ExploreVideoCardRail(items = cards, onItemClick = onClick, onItemLongClick = onLongClick)
+                                    }
                                 }
-                            )
+                            }
 
                             // 12. YouTube Music shelves, with "From your library" after the first one.
                             ytShelves.forEachIndexed { index, section ->
@@ -1988,6 +1937,9 @@ private enum class YtShelfKind { STACK, ARTISTS, MIXED, ARTIST_SPOTLIGHT, MIX, T
 
 private enum class SongShelfStyle { LIST, SQUARE, VIDEO }
 
+/** Pre-compiled suffix regex for Mix/Radio titles so Explore never recompiles it per item. */
+private val MixSuffixRegex = Regex("""(?i)\s+(mix|radio|essentials|station)$""")
+
 /** The playlist's own cover, when it has one that still exists. */
 private fun com.unshoo.pixelmusic.data.model.Playlist.validCoverUri(): String? =
     coverImageUri?.takeIf { uri ->
@@ -2005,6 +1957,8 @@ private fun ytShelfKind(section: HomePage.Section, items: List<YTItem>): YtShelf
     val t = section.title.lowercase(Locale.ROOT)
     return when {
         artists == items.size -> YtShelfKind.ARTISTS
+        (t.contains("daily discover") || HomeShelfClassifier.classify(section) == HomeShelfClassifier.Kind.DAILY_DISCOVER) && songs > 0 ->
+            YtShelfKind.STACK
         HomeShelfClassifier.isSimilarToShelf(section) || (artists > 0 && artists < items.size) -> YtShelfKind.MIXED
         HomeShelfClassifier.isArtistSpotlightShelf(section) -> YtShelfKind.ARTIST_SPOTLIGHT
         songs * 2 >= items.size -> YtShelfKind.STACK
@@ -2081,6 +2035,7 @@ private sealed interface SpeedDialEntry {
     data class AlbumEntry(val album: FeedAlbum, override val card: ExploreCardItem) : SpeedDialEntry
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExploreTopBar(
     onSettingsClick: () -> Unit,
@@ -2107,6 +2062,7 @@ fun ExploreTopBar(
         tonalElevation = 0.dp
     ) {
         TopAppBar(
+            windowInsets = TopAppBarDefaults.windowInsets.union(WindowInsets.statusBarsIgnoringVisibility),
             title = {
                 val exploreTitle = stringResource(R.string.tab_explore)
                 val titleFontSize = remember(exploreTitle) {

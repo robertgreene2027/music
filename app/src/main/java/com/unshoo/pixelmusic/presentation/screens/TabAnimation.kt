@@ -3,16 +3,19 @@ package com.unshoo.pixelmusic.presentation.screens
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Tab
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -20,12 +23,13 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 
 private val TabSmoothMorphEasing = CubicBezierEasing(0.32f, 0f, 0.18f, 1f)
-private val TabColorAnimSpec = tween<Color>(durationMillis = 320, easing = TabSmoothMorphEasing)
+private val TabColorAnimSpec = tween<Color>(durationMillis = 260, easing = TabSmoothMorphEasing)
 
 /**
- * Smooth Saurav-style tab transition using calm color morphing with zero Animatable bounce
- * or neighbor offset kicks, keeping tab switches silky across Library and bottom sheets.
+ * Smooth Saurav-style tab transition using calm draw-phase background morphing with zero
+ * Animatable bounce, neighbor offset kicks, or ripple flashes across Library.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TabAnimation(
     modifier: Modifier = Modifier,
@@ -43,7 +47,7 @@ fun TabAnimation(
     val hapticFeedback = LocalHapticFeedback.current
     val isSelected = index == selectedIndex
 
-    val backgroundColor by animateColorAsState(
+    val backgroundColorState = animateColorAsState(
         targetValue = if (isSelected) selectedColor else unselectedColor,
         animationSpec = TabColorAnimSpec,
         label = "Tab Background Color",
@@ -60,15 +64,17 @@ fun TabAnimation(
         }
     }
 
-    Tab(
-        modifier = modifier
-            .padding(all = 4.dp)
-            .clip(CircleShape)
-            .background(color = backgroundColor, shape = CircleShape),
-        selected = isSelected,
-        text = content,
-        onClick = onTabClick,
-        selectedContentColor = contentColor,
-        unselectedContentColor = contentColor,
-    )
+    CompositionLocalProvider(LocalRippleConfiguration provides null) {
+        Tab(
+            modifier = modifier
+                .padding(all = 4.dp)
+                .clip(CircleShape)
+                .drawBehind { drawRect(backgroundColorState.value) },
+            selected = isSelected,
+            text = content,
+            onClick = onTabClick,
+            selectedContentColor = contentColor,
+            unselectedContentColor = contentColor,
+        )
+    }
 }

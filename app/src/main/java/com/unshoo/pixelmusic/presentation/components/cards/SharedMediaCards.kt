@@ -65,6 +65,9 @@ import com.unshoo.pixelmusic.presentation.viewmodel.ColorSchemePair
 import com.unshoo.pixelmusic.ui.theme.GoogleSansRounded
 import com.unshoo.pixelmusic.ui.theme.LocalPixelMusicDarkTheme
 import com.unshoo.pixelmusic.ui.theme.generateColorSchemeFromSeed
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -150,14 +153,29 @@ object SharedShapeTokens {
 }
 
 /**
- * Memoizes expensive art-seeded Material colour schemes and derived [CardPalette] instances.
- * Shared across Home and Explore so overlapping artwork URLs solve palette derivation once.
+ * Memoizes art-seeded Material colour schemes and derived [CardPalette] instances.
+ * Shared across Home, Explore, Library, and Podcasts so overlapping artwork URLs solve
+ * palette derivation once off the main thread.
  */
 object ArtworkCardPaletteCache {
     private data class PaletteKey(val argb: Int, val styleOrdinal: Int, val isDark: Boolean)
 
-    private val schemeCache = LruCache<Long, ColorSchemePair>(128)
-    private val paletteCache = LruCache<PaletteKey, CardPalette>(160)
+    private val schemeCache = LruCache<Long, ColorSchemePair>(320)
+    private val paletteCache = LruCache<PaletteKey, CardPalette>(384)
+
+    fun peekPalette(argb: Int, style: AlbumArtPaletteStyle, isDark: Boolean): CardPalette? =
+        paletteCache.get(PaletteKey(argb, style.ordinal, isDark))
+
+    suspend fun resolvePaletteAsync(
+        argb: Int,
+        style: AlbumArtPaletteStyle,
+        isDark: Boolean,
+    ): CardPalette {
+        peekPalette(argb, style, isDark)?.let { return it }
+        return withContext(Dispatchers.Default) {
+            paletteFor(argb, style, isDark)
+        }
+    }
 
     fun schemeFor(argb: Int, style: AlbumArtPaletteStyle): ColorSchemePair {
         val key = (argb.toLong() shl 32) or (style.ordinal.toLong() and 0xFFFF_FFFFL)
@@ -182,8 +200,11 @@ object ArtworkCardPaletteCache {
 }
 
 /**
- * Resolves a cached [CardPalette] for [artworkUrl] without per-frame colour animations during scroll.
- * Cached hits compose once with final colours; uncached hits extract off the main thread once.
+ * Resolves a cached [CardPalette] for [artworkUrl] without main-thread colour-scheme generation
+ * or per-frame animations during scroll:
+ * - Warm hits return synchronously on the first frame (zero recomposition, zero LaunchedEffect).
+ * - Cold misses stay on neutral `surfaceContainerHigh`, debounce briefly during fast flings,
+ *   and run both palette extraction (IO) and HCT scheme generation (Default) off the UI thread.
  */
 @Composable
 fun rememberSharedCardPalette(
@@ -193,26 +214,38 @@ fun rememberSharedCardPalette(
     val isDark = LocalPixelMusicDarkTheme.current
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
-    var argb by remember(artworkUrl) { mutableStateOf(CardColorExtractor.peekColorArgb(artworkUrl)) }
-    if (argb == null && !artworkUrl.isNullOrBlank()) {
-        LaunchedEffect(artworkUrl) {
-            argb = CardColorExtractor.extractColorArgb(context, artworkUrl)
+    val fallback = remember(scheme) {
+        CardPalette(
+            container = scheme.surfaceContainerHigh,
+            content = scheme.onSurface,
+            subContent = scheme.onSurfaceVariant,
+            accent = scheme.primary,
+            onAccent = scheme.onPrimary,
+        )
+    }
+    val initialPalette = remember(artworkUrl, style, isDark) {
+        val cachedArgb = CardColorExtractor.peekColorArgb(artworkUrl)
+        if (cachedArgb != null) ArtworkCardPaletteCache.peekPalette(cachedArgb, style, isDark) else null
+    }
+    if (initialPalette != null) return initialPalette
+
+    var resolvedPalette by remember(artworkUrl, style, isDark) { mutableStateOf<CardPalette?>(null) }
+    if (!artworkUrl.isNullOrBlank() && resolvedPalette == null) {
+        LaunchedEffect(artworkUrl, style, isDark) {
+            val cachedArgb = CardColorExtractor.peekColorArgb(artworkUrl)
+            val argb = if (cachedArgb != null) {
+                cachedArgb
+            } else {
+                // Short debounce cancels extraction when the user flings straight past a card.
+                delay(120L)
+                CardColorExtractor.extractColorArgb(context, artworkUrl)
+            }
+            if (argb != null) {
+                resolvedPalette = ArtworkCardPaletteCache.resolvePaletteAsync(argb, style, isDark)
+            }
         }
     }
-    return remember(argb, style, isDark, scheme) {
-        val seed = argb
-        if (seed != null) {
-            ArtworkCardPaletteCache.paletteFor(seed, style, isDark)
-        } else {
-            CardPalette(
-                container = scheme.surfaceContainerHigh,
-                content = scheme.onSurface,
-                subContent = scheme.onSurfaceVariant,
-                accent = scheme.primary,
-                onAccent = scheme.onPrimary,
-            )
-        }
-    }
+    return resolvedPalette ?: fallback
 }
 
 /** Shared pill width-bucket table used by both Quick Picks and Recently Played. */
@@ -370,51 +403,42 @@ fun MediaPillCard(
     val contentColor = if (playback.isCurrent) palette.onAccent else palette.content
     val artStartPadding = (SongPillMetrics.Height - SongPillMetrics.ArtSize) / 2
 
-    Card(
+    Row(
         modifier = modifier
             .width(width)
             .height(SongPillMetrics.Height)
-            .clip(shape)
-            .bounceClick(scaleDown = 0.96f, onClick = onClick),
-        shape = shape,
-        colors = CardDefaults.cardColors(containerColor = containerColor, contentColor = contentColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            .background(containerColor, shape)
+            .bounceClick(scaleDown = 0.96f, onClick = onClick)
+            .padding(start = artStartPadding, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight()
-                .padding(start = artStartPadding, end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            SmartImage(
-                model = item.artworkUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                shape = CircleShape,
-                targetSize = SmartImageCompactListTargetSize,
-                placeholderResId = 0,
-                errorResId = 0,
-                crossfadeDurationMillis = 0,
-                modifier = Modifier.size(SongPillMetrics.ArtSize),
+        SmartImage(
+            model = item.artworkUrl,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            shape = CircleShape,
+            targetSize = SmartImageCompactListTargetSize,
+            placeholderResId = 0,
+            errorResId = 0,
+            crossfadeDurationMillis = 0,
+            modifier = Modifier.size(SongPillMetrics.ArtSize),
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = contentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = item.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = contentColor.copy(alpha = 0.80f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(
+                text = item.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = contentColor.copy(alpha = 0.80f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -450,8 +474,7 @@ fun MediaTrackRow(
         modifier = modifier
             .fillMaxWidth()
             .height(62.dp)
-            .clip(shape)
-            .background(container)
+            .background(container, shape)
             .bounceClick(onLongClick = onMoreClick, onClick = onClick)
             .padding(start = 8.dp, end = if (onMoreClick != null) 4.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -55,6 +55,9 @@ object UiEffectPreferenceKeys {
 
     /** Now Playing layout: true = Kinetic (wins over the Expressive flag). */
     val NOW_PLAYING_KINETIC_LAYOUT: Preferences.Key<Boolean> = booleanPreferencesKey("now_playing_kinetic_layout")
+
+    /** Shared-element morph animation for album art, title, and transport controls when opening/closing Now Playing. */
+    val FULL_PLAYER_MORPH_CONTROLS: Preferences.Key<Boolean> = booleanPreferencesKey("full_player_morph_controls")
 }
 
 @Composable
@@ -84,12 +87,14 @@ fun FullscreenSystemBarsEffect(enabled: Boolean) {
         val window = view.context.findActivity()?.window
         if (!enabled || window == null) return@DisposableEffect onDispose { }
         val controller = WindowCompat.getInsetsController(window, view)
+        val originalBehavior = controller.systemBarsBehavior
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         // Status bar only: hiding the navigation bar changes the bottom inset, which resizes
         // the player sheet's container mid-animation and can leave the sheet stuck half-open.
         controller.hide(WindowInsetsCompat.Type.statusBars())
         onDispose {
             controller.show(WindowInsetsCompat.Type.statusBars())
+            controller.systemBarsBehavior = originalBehavior
         }
     }
 }
@@ -178,9 +183,9 @@ fun Modifier.frostedBackdrop(
             if (srcPos != null && ownPos != null) {
                 // Where this node sits inside the recorded source content.
                 val offset: Offset = ownPos - srcPos
-                // Blur a 1/6-resolution copy and scale it back up: under the milky frosted tint
-                // it looks identical while blurring 1/36 of the pixels (vs 1/16 at 1/4 scale).
-                val down = 6f
+                // Blur a 1/8-resolution copy and scale it back up: under the milky frosted tint
+                // it looks identical while blurring 1/64 of the pixels (vs 1/36 at 1/6 scale).
+                val down = 8f
                 val radiusPx = blurRadius.toPx() / down
                 if (holder.radiusPx != radiusPx || holder.effect == null) {
                     holder.radiusPx = radiusPx
@@ -199,9 +204,9 @@ fun Modifier.frostedBackdrop(
                     } else {
                         BlurEffect(radiusPx, radiusPx, TileMode.Clamp)
                     }
+                    blurLayer.renderEffect = holder.effect
+                    blurLayer.clip = true
                 }
-                blurLayer.renderEffect = holder.effect
-                blurLayer.clip = true
                 val smallSize = androidx.compose.ui.unit.IntSize(
                     kotlin.math.ceil(size.width / down).toInt().coerceAtLeast(1),
                     kotlin.math.ceil(size.height / down).toInt().coerceAtLeast(1)

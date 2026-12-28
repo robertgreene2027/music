@@ -3,7 +3,8 @@ package com.unshoo.pixelmusic
 import com.unshoo.pixelmusic.presentation.navigation.navigateSafely
 import com.unshoo.pixelmusic.presentation.navigation.navigateToTopLevelSafely
 
-// import androidx.core.view.WindowInsetsCompat // No longer needed for this
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -199,25 +200,25 @@ private data class DismissUndoBarSlice(
  */
 @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
 private class QuantizedBlurEffectCache {
+    private val effects = mutableMapOf<Float, androidx.compose.ui.graphics.RenderEffect>()
     var radiusPx: Float = -1f
     var effect: androidx.compose.ui.graphics.RenderEffect? = null
 
     fun effectFor(radiusPx: Float): androidx.compose.ui.graphics.RenderEffect? {
-        // Quantize to 4 px steps: radius changes smaller than this are
-        // visually indistinguishable on a backdrop blur.
-        val quantized = ((radiusPx + 2f) / 4f).toInt() * 4f
-        if (quantized <= 1f) {
+        // Small steps near zero avoid dropping a full 8px of blur in one frame.
+        val quantized = ((radiusPx + 1f) / 2f).toInt() * 2f
+        if (quantized <= 0f) {
             this.radiusPx = -1f
             this.effect = null
             return null
         }
         if (quantized != this.radiusPx || effect == null) {
             this.radiusPx = quantized
-            this.effect = android.graphics.RenderEffect.createBlurEffect(
-                quantized,
-                quantized,
-                android.graphics.Shader.TileMode.CLAMP
-            ).asComposeRenderEffect()
+            this.effect = effects.getOrPut(quantized) {
+                android.graphics.RenderEffect.createBlurEffect(
+                    quantized, quantized, android.graphics.Shader.TileMode.CLAMP
+                ).asComposeRenderEffect()
+            }
         }
         return effect
     }
@@ -278,6 +279,11 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         super.onCreate(savedInstanceState)
+        // Pin statusBars insets to their physical (ignoring-visibility) height on both
+        // static applies and hide/show animations so hiding/showing the status bar in
+        // "Full screen player" causes zero vertical jump across Home, Explore, Library,
+        // Settings, or the player header.
+        com.unshoo.pixelmusic.presentation.components.pinStatusBarInsetsIgnoringVisibility(window)
         com.unshoo.pixelmusic.data.discord.DiscordPresence.onActivityCreated(this)
         lifecycle.addObserver(AdaptiveRefreshRateManager(this, userPreferencesRepository))
 
@@ -1193,7 +1199,7 @@ class MainActivity : ComponentActivity() {
                                 .distinctUntilChanged()
                         }.collectAsStateWithLifecycle(initialValue = false)
                         val showPlayerContentArea = (currentSongId != null || isPreparing) && !isUndoBarVisibleForNavBar
-                        val navBarElevation = 3.dp
+                        val navBarElevation = if (com.unshoo.pixelmusic.ui.theme.LocalPixelMusicDarkTheme.current) 0.dp else 3.dp
 
                         val animatedNavBarCornerRadius by animateDpAsState(
                             targetValue = navBarCornerRadius.dp,
@@ -1400,10 +1406,13 @@ class MainActivity : ComponentActivity() {
                                         isPlayerExpansionBlurActive
                                     ) {
                                         val frac = playerViewModel.playerContentExpansionFraction.value
-                                        if (frac <= 0.01f) {
+                                        if (frac <= 0.28f) {
                                             null
                                         } else {
-                                            val radiusPx = (frac * 24.dp.toPx()).coerceAtLeast(0f)
+                                            // Gentle, evenly spaced 0..8 dp ramp that clears early on close
+                                            // and caps full-screen RenderEffect rebuilds for silky open/close.
+                                            val normalized = ((frac - 0.28f) / 0.72f).coerceIn(0f, 1f)
+                                            val radiusPx = (normalized * 8.dp.toPx()).coerceAtLeast(0f)
                                             expansionBlurCache?.effectFor(radiusPx)
                                         }
                                     } else {
@@ -1676,7 +1685,7 @@ private class DynamicSmoothCornerShape(
 ) : androidx.compose.ui.graphics.Shape {
     private var cachedTopRadius: androidx.compose.ui.unit.Dp = androidx.compose.ui.unit.Dp.Unspecified
     private var cachedBottomRadius: androidx.compose.ui.unit.Dp = androidx.compose.ui.unit.Dp.Unspecified
-    private var cachedDelegate: AbsoluteSmoothCornerShape? = null
+    private var cachedDelegate: androidx.compose.foundation.shape.RoundedCornerShape? = null
 
     override fun createOutline(
         size: androidx.compose.ui.geometry.Size,
@@ -1687,15 +1696,11 @@ private class DynamicSmoothCornerShape(
         val bottomRadius = bottomRadiusProvider()
         val delegate = cachedDelegate?.takeIf {
             cachedTopRadius == topRadius && cachedBottomRadius == bottomRadius
-        } ?: AbsoluteSmoothCornerShape(
-            cornerRadiusTL = topRadius,
-            smoothnessAsPercentTL = 60,
-            cornerRadiusTR = topRadius,
-            smoothnessAsPercentTR = 60,
-            cornerRadiusBL = bottomRadius,
-            smoothnessAsPercentBL = 60,
-            cornerRadiusBR = bottomRadius,
-            smoothnessAsPercentBR = 60
+        } ?: androidx.compose.foundation.shape.RoundedCornerShape(
+            topStart = topRadius,
+            topEnd = topRadius,
+            bottomStart = bottomRadius,
+            bottomEnd = bottomRadius
         ).also {
             cachedTopRadius = topRadius
             cachedBottomRadius = bottomRadius

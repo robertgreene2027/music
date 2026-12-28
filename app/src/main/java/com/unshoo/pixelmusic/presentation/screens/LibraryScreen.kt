@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 
 package com.unshoo.pixelmusic.presentation.screens
 
@@ -58,7 +58,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.filled.Album
@@ -81,6 +81,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
@@ -92,6 +93,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -159,8 +162,11 @@ import com.unshoo.pixelmusic.presentation.components.SmartImageCardTargetSize
 import com.unshoo.pixelmusic.presentation.components.SmartImageIntermediateTargetSize
 import com.unshoo.pixelmusic.presentation.components.resolveMainScreenBottomGradientHeight
 import com.unshoo.pixelmusic.presentation.components.resolveNavBarOccupiedHeight
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.ui.res.stringResource
 import com.unshoo.pixelmusic.presentation.components.PlaylistArtCollage
@@ -406,25 +412,29 @@ fun LibraryScreen(
     }
     var tappedTabIndex by remember { mutableStateOf<Int?>(null) }
     val displayTabIndex = tappedTabIndex ?: currentTabIndex
-    val selectLibraryTab: (Int) -> Unit = { index ->
-        tappedTabIndex = index
-        scope.launch {
-            try {
-                val targetPage = targetPageForTabIndex(
-                    currentPage = pagerState.currentPage,
-                    targetTabIndex = index,
-                    tabCount = tabTitles.size,
-                    compactMode = isCompactNavigation
-                )
-                if (pagerState.currentPage != targetPage) {
-                    pagerState.animateScrollToPage(
-                        page = targetPage,
-                        animationSpec = LibraryTabScrollSpec
+    val selectLibraryTab: (Int) -> Unit = remember(scope, pagerState, tabTitles, isCompactNavigation) {
+        { index ->
+            tappedTabIndex = index
+            scope.launch {
+                try {
+                    val targetPage = targetPageForTabIndex(
+                        currentPage = pagerState.currentPage,
+                        targetTabIndex = index,
+                        tabCount = tabTitles.size,
+                        compactMode = isCompactNavigation
                     )
-                }
-            } finally {
-                if (tappedTabIndex == index) {
-                    tappedTabIndex = null
+                    if (pagerState.currentPage != targetPage) {
+                        // Let the tap ripple start drawing before the pager composes the target tab.
+                        withFrameNanos { }
+                        pagerState.animateScrollToPage(
+                            page = targetPage,
+                            animationSpec = LibraryTabScrollSpec
+                        )
+                    }
+                } finally {
+                    if (tappedTabIndex == index) {
+                        tappedTabIndex = null
+                    }
                 }
             }
         }
@@ -845,11 +855,14 @@ fun LibraryScreen(
                 ) {
                     tabTitles.forEachIndexed { index, rawId ->
                         val tabId = rawId.toLibraryTabIdOrNull() ?: LibraryTabId.SONGS
+                        val onTabSelected = remember(index, selectLibraryTab) {
+                            { selectLibraryTab(index) }
+                        }
                         TabAnimation(
                             index = index,
                             title = tabId.storageKey,
                             selectedIndex = displayTabIndex,
-                            onClick = { selectLibraryTab(index) }
+                            onClick = onTabSelected
                         ) {
                             Text(
                                 text = stringResource(tabId.titleRes),
@@ -877,10 +890,12 @@ fun LibraryScreen(
     Scaffold(
         modifier = Modifier.background(brush = gradientBrush),
         topBar = {
+            CompositionLocalProvider(LocalRippleConfiguration provides null) {
             Column(
                 modifier = Modifier.background(headerContainerColor)
             ) {
                 TopAppBar(
+                    windowInsets = TopAppBarDefaults.windowInsets.union(WindowInsets.statusBarsIgnoringVisibility),
                     title = {
                         if (isCompactNavigation) {
                             LibraryNavigationPill(
@@ -938,12 +953,12 @@ fun LibraryScreen(
                                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                             ),
                             onClick = {
-                                navController.navigateSafely(Screen.SmartMix.route)
+                                navController.navigateSafely(Screen.RecentlyPlayed.route)
                             }
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = "Smart Mix Studio"
+                                imageVector = Icons.Rounded.History,
+                                contentDescription = stringResource(R.string.presentation_batch_b_recently_played_title)
                             )
                         }
                         FilledIconButton(
@@ -991,6 +1006,7 @@ fun LibraryScreen(
                     )
                 }
             }
+            }
         }
     ) { innerScaffoldPadding ->
         val playerUiState by remember(playerViewModel) {
@@ -1015,15 +1031,9 @@ fun LibraryScreen(
                     .fillMaxSize()
             ) {
                 val librarySheetShape = remember {
-                    AbsoluteSmoothCornerShape(
-                        cornerRadiusTL = 34.dp,
-                        smoothnessAsPercentBL = 60,
-                        cornerRadiusBL = 0.dp,
-                        smoothnessAsPercentBR = 60,
-                        cornerRadiusBR = 0.dp,
-                        smoothnessAsPercentTR = 60,
-                        cornerRadiusTR = 34.dp,
-                        smoothnessAsPercentTL = 60
+                    RoundedCornerShape(
+                        topStart = 34.dp,
+                        topEnd = 34.dp
                     )
                 }
                 Surface(
@@ -2429,15 +2439,11 @@ private fun ImportPlaylistProgressOverlay(
     )
 
     val morphingShape = remember(radiusValue1, radiusValue2, radiusValue3, radiusValue4) {
-        AbsoluteSmoothCornerShape(
-            cornerRadiusTL = radiusValue1.dp,
-            cornerRadiusTR = radiusValue2.dp,
-            cornerRadiusBR = radiusValue3.dp,
-            cornerRadiusBL = radiusValue4.dp,
-            smoothnessAsPercentTL = 60,
-            smoothnessAsPercentTR = 60,
-            smoothnessAsPercentBR = 60,
-            smoothnessAsPercentBL = 60
+        RoundedCornerShape(
+            topStart = radiusValue1.dp,
+            topEnd = radiusValue2.dp,
+            bottomEnd = radiusValue3.dp,
+            bottomStart = radiusValue4.dp
         )
     }
 
@@ -3292,10 +3298,8 @@ private fun LibraryTabGridItem(
     val textColor = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .clickable(onClick = onClick),
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
         shape = shape,
         color = containerColor,
         tonalElevation = if (isSelected) 6.dp else 2.dp
@@ -3627,18 +3631,13 @@ fun LibraryFoldersTab(
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             val isScrollbarEnabled = LocalShowScrollbar.current
+                            val canScroll by remember(listState) {
+                                derivedStateOf { listState.canScrollForward || listState.canScrollBackward }
+                            }
                             LazyColumn(
                                 modifier = Modifier
-                                    .padding(start = 12.dp, end = if (isScrollbarEnabled && (listState.canScrollForward || listState.canScrollBackward)) 22.dp else 12.dp)
-                                    .fillMaxSize()
-                                    .clip(
-                                        RoundedCornerShape(
-                                            topStart = 26.dp,
-                                            topEnd = 26.dp,
-                                            bottomStart = PlayerSheetCollapsedCornerRadius,
-                                            bottomEnd = PlayerSheetCollapsedCornerRadius
-                                        )
-                                    ),
+                                    .padding(start = 12.dp, end = if (isScrollbarEnabled && canScroll) 22.dp else 12.dp)
+                                    .fillMaxSize(),
                                 state = listState,
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 contentPadding = PaddingValues(
@@ -3738,6 +3737,7 @@ fun FolderPlaylistItem(folder: MusicFolder, onClick: () -> Unit) {
         ) {
             PlaylistArtCollage(
                 songs = previewSongs,
+                isThumbnail = true,
                 modifier = Modifier.size(48.dp)
             )
 

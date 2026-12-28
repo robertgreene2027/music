@@ -577,7 +577,39 @@ class PlayerViewModel @Inject constructor(
             } else {
                 val idLong = currentSong.id.toLongOrNull()
                 if (idLong == null) {
-                    val artistsFlows = currentSong.artists.map { ref ->
+                    val splitSource = currentSong.artists.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+                        ?: currentSong.displayArtist
+                    val parsedRefs = if (currentSong.artists.size > 1) {
+                        currentSong.artists
+                    } else {
+                        val splitNames = com.unshoo.pixelmusic.data.feed.ArtistHelper.splitArtists(splitSource)
+                        val existing = currentSong.artists.firstOrNull()
+                        if (splitNames.size > 1) {
+                            splitNames.map { name ->
+                                val exactMatch = existing?.takeIf { it.name.trim().equals(name, ignoreCase = true) }
+                                com.unshoo.pixelmusic.data.model.ArtistRef(
+                                    id = exactMatch?.id ?: com.unshoo.pixelmusic.utils.YouTubeIdUtils.toUnifiedArtistId(name),
+                                    name = name,
+                                    isPrimary = exactMatch?.isPrimary ?: false,
+                                    channelId = exactMatch?.channelId
+                                )
+                            }
+                        } else if (existing != null) {
+                            listOf(existing)
+                        } else if (splitNames.isNotEmpty()) {
+                            listOf(
+                                com.unshoo.pixelmusic.data.model.ArtistRef(
+                                    id = com.unshoo.pixelmusic.utils.YouTubeIdUtils.toUnifiedArtistId(splitNames.first()),
+                                    name = splitNames.first(),
+                                    isPrimary = true,
+                                    channelId = null
+                                )
+                            )
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    val artistsFlows = parsedRefs.map { ref ->
                         flow {
                             val initialArtist = Artist(
                                 id = ref.id,
@@ -1803,6 +1835,10 @@ class PlayerViewModel @Inject constructor(
                 val cleanCurrentId = currentId?.removePrefix("youtube_")
                 val offeredCleanId = offered.mediaId.removePrefix("youtube_")
                 if (cleanCurrentId != null && (cleanCurrentId == offeredCleanId || currentId == offered.mediaId)) {
+                    // A background lookup must not replace a playing library match or download.
+                    if (controller != null && isLocalPlayback(resolvePlayingUri(controller, currentId)?.toString(), offered.uri)) {
+                        return@collect
+                    }
                     if (offered.source == com.unshoo.pixelmusic.data.lossless.constants.AudioSourceType.MONOCHROME) {
                         _playbackAudioMetadata.value = monochromeMetadata(currentId, offered.bitrate, offered.sampleRate, offered.bitDepth)
                     } else {
@@ -4485,7 +4521,7 @@ class PlayerViewModel @Inject constructor(
 
             withTimeoutOrNull(900) {
                 awaitSheetState(PlayerSheetState.COLLAPSED)
-                awaitPlayerCollapse()
+                awaitPlayerCollapse(threshold = 0.001f)
             }
 
             _albumNavigationRequests.emit(albumIdStr)
@@ -4525,7 +4561,7 @@ class PlayerViewModel @Inject constructor(
 
             withTimeoutOrNull(900) {
                 awaitSheetState(PlayerSheetState.COLLAPSED)
-                awaitPlayerCollapse()
+                awaitPlayerCollapse(threshold = 0.001f)
             }
 
             _artistNavigationRequests.emit(android.net.Uri.encode(resolvedId!!))
@@ -4884,7 +4920,10 @@ class PlayerViewModel @Inject constructor(
         val losslessResult = com.unshoo.pixelmusic.data.lossless.LosslessStreamResolver
             .resultFor(cleanMediaId)
             ?: com.unshoo.pixelmusic.data.lossless.LosslessStreamResolver.resultFor(mediaId)
-        if (losslessResult != null) {
+        val playingUri = mediaController?.takeIf { it.currentMediaItem?.mediaId == mediaId }
+            ?.let { resolvePlayingUri(it, mediaId) }?.toString()
+        val localPlayback = isLocalPlayback(playingUri, losslessResult?.uri)
+        if (!localPlayback && losslessResult != null) {
             val tag = when {
                 losslessResult.isDolbyAtmos -> "DOLBY ATMOS"
                 losslessResult.isHiRes -> "HI-RES LOSSLESS"
@@ -4915,12 +4954,21 @@ class PlayerViewModel @Inject constructor(
             ?: libraryStateHolder.allSongsById.value[mediaId]
             ?: runCatching { mediaController?.currentMediaItem?.let(::resolveSongFromMediaItem) }.getOrNull()
 
-        if (mediaId.startsWith("monochrome_") || song?.contentUriString?.startsWith("monochrome://") == true || song?.contentUriString?.contains("monochrome.st/track/") == true) {
+        if (!localPlayback && (mediaId.startsWith("monochrome_") ||
+                song?.contentUriString?.startsWith("monochrome://") == true ||
+                song?.contentUriString?.contains("monochrome.st/track/") == true)
+        ) {
             _playbackAudioMetadata.value = monochromeMetadata(mediaId)
             return
         }
 
-        if (song != null && song.isLocal && song.path.isNotBlank()) {
+        if (localPlayback && song?.isLocal != true) {
+            // The queue entry describes the online track. Wait for the actual file's format.
+            _playbackAudioMetadata.value = PlaybackAudioMetadata(mediaId = mediaId, sourceName = LOCAL_STORAGE_SOURCE)
+            return
+        }
+
+        if (song != null && song.isLocal) {
             val path = song.path.lowercase()
             val isFlac = song.mimeType?.contains("flac", true) == true || path.endsWith(".flac")
             val isWav = song.mimeType?.contains("wav", true) == true || path.endsWith(".wav")
@@ -4955,7 +5003,7 @@ class PlayerViewModel @Inject constructor(
                 sampleRate = song.sampleRate ?: defaultSampleRate,
                 bitDepth = if (isHiRes) 24 else if (isFlac || isWav || isAlac) 16 else null,
                 formatTag = formatTag,
-                sourceName = "Local Storage",
+                sourceName = LOCAL_STORAGE_SOURCE,
                 isConfirmed = true
             )
             return
@@ -5120,8 +5168,10 @@ class PlayerViewModel @Inject constructor(
             ?: currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.length > 0 }?.getTrackFormat(0)
 
     private fun resolvePlayingUri(player: Player, mediaId: String?): Uri? {
-        val rawUri = player.currentMediaItem?.localConfiguration?.uri
-            ?: dualPlayerEngine.masterPlayer.currentMediaItem?.localConfiguration?.uri
+        // MediaController can still carry the original youtube:// entry after a local match.
+        val rawUri = dualPlayerEngine.masterPlayer.currentMediaItem
+            ?.takeIf { isSameSongId(it.mediaId, mediaId) }?.localConfiguration?.uri
+            ?: player.currentMediaItem?.localConfiguration?.uri
             ?: player.currentMediaItem?.mediaMetadata?.extras?.getString(MediaItemBuilder.EXTERNAL_EXTRA_CONTENT_URI)?.let(Uri::parse)
             ?: _playerUiState.value.currentPlaybackQueue.find { it.id == mediaId }?.contentUriString?.takeIf { it.isNotBlank() }?.let(Uri::parse)
             ?: libraryStateHolder.allSongsById.value[mediaId]?.contentUriString?.takeIf { it.isNotBlank() }?.let(Uri::parse)
@@ -5170,8 +5220,9 @@ class PlayerViewModel @Inject constructor(
 
             val playingUri = resolvePlayingUri(player, mediaId)
             val playingUriString = playingUri?.toString().orEmpty()
+            val localPlayback = isLocalPlayback(playingUriString, offered?.uri)
             val isSaavnUri = playingUriString.contains("saavncdn.com") || playingUriString.contains("jiosaavn.com")
-            if (isSaavnUri) {
+            if (!localPlayback && isSaavnUri) {
                 _playbackAudioMetadata.value = PlaybackAudioMetadata(
                     mediaId = mediaId,
                     mimeType = "audio/mp4; codecs=\"mp4a.40.2\"",
@@ -5188,7 +5239,7 @@ class PlayerViewModel @Inject constructor(
                 (offered?.source == com.unshoo.pixelmusic.data.lossless.constants.AudioSourceType.MONOCHROME &&
                     (playingUriString.isBlank() || offered.uri == playingUriString ||
                         com.unshoo.pixelmusic.data.lossless.LosslessStreamResolver.isLosslessUri(playingUriString)))
-            if (isMonochromeUri) {
+            if (!localPlayback && isMonochromeUri) {
                 _playbackAudioMetadata.value = monochromeMetadata(mediaId, offered?.bitrate, offered?.sampleRate, offered?.bitDepth)
                 return@runCatching
             }
@@ -5201,7 +5252,7 @@ class PlayerViewModel @Inject constructor(
             if (selectedAudioFormat == null) {
                 if (playingUriString.startsWith("http") || playingUriString.startsWith("youtube://") || playingUri?.scheme == "youtube") {
                     maybeProbeMissingPlaybackAudioMetadata(player, _playbackAudioMetadata.value)
-                } else if (previous == null) {
+                } else if (previous == null || localPlayback != (previous.sourceName == LOCAL_STORAGE_SOURCE)) {
                     preparePlaybackAudioMetadataForMedia(mediaId)
                 }
                 return@runCatching
@@ -5219,6 +5270,7 @@ class PlayerViewModel @Inject constructor(
                 ),
                 offered = youtubeOffer(cleanMediaId, playingUriString) ?: offered?.toOfferedStream(),
                 previous = previous,
+                localPlayback = localPlayback,
             )
 
             _playbackAudioMetadata.value = metadata
@@ -5238,12 +5290,15 @@ class PlayerViewModel @Inject constructor(
         val playingUriString = uri.toString()
 
         val cleanMediaId = mediaId.removePrefix("youtube_")
-        if (com.unshoo.pixelmusic.data.lossless.LosslessStreamResolver.resultFor(cleanMediaId) != null ||
-            com.unshoo.pixelmusic.data.lossless.LosslessStreamResolver.resultFor(mediaId) != null) return
+        if (metadata.sourceName != LOCAL_STORAGE_SOURCE &&
+            (com.unshoo.pixelmusic.data.lossless.LosslessStreamResolver.resultFor(cleanMediaId) != null ||
+                com.unshoo.pixelmusic.data.lossless.LosslessStreamResolver.resultFor(mediaId) != null)
+        ) return
 
         if (metadata.isConfirmed && (metadata.bitrate ?: 0) >= 65_000 && !metadata.mimeType.isNullOrBlank()) return
 
-        val isYoutube = (mediaId.startsWith("youtube_") || !mediaId.contains("/")) &&
+        val isYoutube = !isLocalPlayback(playingUriString) &&
+                (mediaId.startsWith("youtube_") || !mediaId.contains("/")) &&
                 (playingUriString.contains("googlevideo.com") || playingUriString.contains("youtube.com") ||
                  playingUriString.startsWith("youtube://") || uri.scheme == "youtube")
         if (isYoutube) {
@@ -5363,8 +5418,7 @@ class PlayerViewModel @Inject constructor(
                 else -> null
             }
             _playbackAudioMetadata.update { current ->
-                val isSameMediaItem = current.mediaId == mediaId
-                if (!isSameMediaItem) return@update current
+                if (current.mediaId != mediaId || current.sourceName != metadata.sourceName) return@update current
                 current.copy(
                     mimeType = current.mimeType ?: probedMetadata.mimeType,
                     bitrate = current.bitrate ?: probedMetadata.bitrate,
@@ -6710,11 +6764,63 @@ class PlayerViewModel @Inject constructor(
                 }
             }
             withContext(Dispatchers.Main.immediate) {
-                dualPlayerEngine.masterPlayer.addMediaItems(mediaItems)
+                val player = dualPlayerEngine.masterPlayer
+                val wasEmpty = player.mediaItemCount == 0
+                player.addMediaItems(mediaItems)
+                if (wasEmpty && mediaItems.isNotEmpty()) {
+                    player.prepare()
+                    player.play()
+                }
             }
             val n = songs.size
             _toastEvents.emit(
                 context.resources.getQuantityString(R.plurals.n_songs_added_to_queue, n, n),
+            )
+        }
+    }
+
+    /**
+     * Inserts [songs] immediately after the current track in order, in one atomic player call.
+     */
+    fun addSongsNextToQueue(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        val youtubeSongs = songs.filter { it.id.startsWith("youtube_") || it.youtubeId != null }
+        if (youtubeSongs.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                saveYoutubeSongsToDb(youtubeSongs)
+            }
+        }
+        viewModelScope.launch {
+            val mediaItems = withContext(Dispatchers.Default) {
+                songs.map { MediaItemBuilder.asManuallyQueued(buildPlaybackMediaItem(it)) }.toMutableList()
+            }
+            withContext(Dispatchers.IO) {
+                mediaItems.take(3).forEachIndexed { idx, item ->
+                    val scheme = item.localConfiguration?.uri?.scheme
+                    if (scheme == "youtube" || scheme == "telegram" || scheme == "gdrive") {
+                        runCatching {
+                            mediaItems[idx] = dualPlayerEngine.preResolveForPlayback(item)
+                        }
+                    }
+                }
+            }
+            withContext(Dispatchers.Main.immediate) {
+                val player = dualPlayerEngine.masterPlayer
+                val wasEmpty = player.mediaItemCount == 0
+                val insertionIndex = if (player.currentMediaItemIndex != C.INDEX_UNSET) {
+                    (player.currentMediaItemIndex + 1).coerceAtMost(player.mediaItemCount)
+                } else {
+                    player.mediaItemCount
+                }
+                player.addMediaItems(insertionIndex, mediaItems)
+                if (wasEmpty && mediaItems.isNotEmpty()) {
+                    player.prepare()
+                    player.play()
+                }
+            }
+            val n = songs.size
+            _toastEvents.emit(
+                context.resources.getQuantityString(R.plurals.n_songs_will_play_next, n, n),
             )
         }
     }

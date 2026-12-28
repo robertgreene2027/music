@@ -6,7 +6,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -80,27 +79,12 @@ fun FullPlayerContent(
         key = UiEffectPreferenceKeys.NOW_PLAYING_KINETIC_LAYOUT,
         default = false
     )
-
-    // Full screen mode: hide status + navigation bars while the full player is open.
-    // BUGFIX: this lived only in the Expressive layout, so with the default (Classic) layout the
-    // status bar stayed visible even with "Full screen player" on. Applies to both layouts now.
-    val fullscreenPlayerEnabled by rememberBooleanPreference(
+    val morphControlsEnabled by rememberBooleanPreference(
         context = LocalContext.current,
-        key = UiEffectPreferenceKeys.FULL_PLAYER_FULLSCREEN,
+        key = UiEffectPreferenceKeys.FULL_PLAYER_MORPH_CONTROLS,
         default = true
     )
-    // Toggling system bars re-lays out the whole app, so only hide them once the expand
-    // animation has settled (never mid-animation, which stutters).
-    var fullscreenActive by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(fullscreenPlayerEnabled, currentSheetState) {
-        if (fullscreenPlayerEnabled && currentSheetState == PlayerSheetState.EXPANDED) {
-            kotlinx.coroutines.delay(320)
-            fullscreenActive = true
-        } else {
-            fullscreenActive = false
-        }
-    }
-    com.unshoo.pixelmusic.presentation.components.FullscreenSystemBarsEffect(enabled = fullscreenActive)
+
     val windowSize = LocalWindowInfo.current.containerSize
     val isLandscape = if (windowSize.width > 0 && windowSize.height > 0) {
         windowSize.width > windowSize.height
@@ -112,6 +96,7 @@ fun FullPlayerContent(
         ExpressiveFullPlayerContent(
             isLandscape = isLandscape,
             kineticStyle = useKineticLayout,
+            animateControlsOnOpen = morphControlsEnabled,
             currentSong = currentSong,
             currentPlaybackQueue = currentPlaybackQueue,
             currentQueueSourceName = currentQueueSourceName,
@@ -152,6 +137,7 @@ fun FullPlayerContent(
     } else {
         ClassicFullPlayerContent(
             isLandscape = isLandscape,
+            animateControlsOnOpen = morphControlsEnabled,
             currentSong = currentSong,
             currentPlaybackQueue = currentPlaybackQueue,
             currentQueueSourceName = currentQueueSourceName,
