@@ -249,9 +249,29 @@ class PlaylistPreferencesRepository @Inject constructor(
     suspend fun setTelegramTopicDisplayMode(mode: TelegramTopicDisplayMode) =
         userPreferencesRepository.setTelegramTopicDisplayMode(mode)
 
+    suspend fun addMissingSpotifyPlaylists(playlists: List<Playlist>) {
+        ensureMigratedIfNeeded()
+        localPlaylistDao.addMissingSpotifyPlaylists(playlists.map { it.toEntity() })
+    }
+
+    suspend fun spotifyMembers(id: String): List<String> = localPlaylistDao.getSongIdsForPlaylist(id)
+
+    suspend fun existingSpotifyMatches(ids: Collection<String>): Set<String> =
+        ids.mapNotNull { it.toLongOrNull() }.distinct().chunked(800)
+            .flatMap { musicDao.existingSongIds(it) }.mapTo(hashSetOf()) { it.toString() }
+
+    suspend fun appendSpotifySongs(id: String, ids: List<String>) {
+        localPlaylistDao.appendSpotifySongs(id, ids)
+    }
+
+    suspend fun extendSpotifyImport(id: String, ids: List<String>) {
+        localPlaylistDao.extendSpotifyImport(id, ids)
+    }
+
     suspend fun saveSpotifyImport(
         playlist: Playlist,
         unmatched: Int,
+        librarySync: Boolean = false,
         cacheCover: suspend (String) -> String?
     ) {
         ensureMigratedIfNeeded()
@@ -261,7 +281,7 @@ class PlaylistPreferencesRepository @Inject constructor(
             cacheCover(cover)
         } else null
         val entity = playlist.toEntity().copy(coverImageUri = cached ?: cover)
-        localPlaylistDao.saveSpotifyImport(entity, playlist.songIds, unmatched)
+        localPlaylistDao.saveSpotifyImport(entity, playlist.songIds, unmatched, librarySync)
     }
 
     suspend fun createPlaylist(

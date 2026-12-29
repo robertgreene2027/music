@@ -81,6 +81,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import unshoo.ianshulyadav.pixelmusic.innertube.models.response.YouTubeChannel
+import unshoo.ianshulyadav.pixelmusic.innertube.models.response.parseYouTubeChannels
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -108,7 +110,10 @@ object YouTube {
         get() = mutableAuthState.value
         set(value) {
             val normalized = value.normalized()
+            if (!mutableAuthState.value.sameAccountAs(normalized)) invalidateHomeCache()
             innerTube.applyAuthState(normalized)
+            // Keep guest search anonymous (no cookies/account IDs), but share visitorData like LastWave.
+            guestSearch.visitorData = normalized.visitorData
             mutableAuthState.value = normalized
         }
 
@@ -339,6 +344,7 @@ object YouTube {
             continuation = continuation,
             requestLocale = requestLocale,
             forceAnonymous = true,
+            includeVisitorData = true,
         ).body<JsonObject>()
         val page = SearchResponseParser.parseContinuation(response)
         page.continuations.forEach { rememberContinuation(searchContinuationKey(accountKey, it), requestLocale) }
@@ -357,6 +363,7 @@ object YouTube {
             params = params,
             requestLocale = requestLocale,
             forceAnonymous = true,
+            includeVisitorData = true,
         ).body<JsonObject>()
         val page = SearchResponseParser.parseFirstPage(response["contents"])
         page.continuations.forEach { rememberContinuation(searchContinuationKey(accountKey, it), requestLocale) }
@@ -1870,14 +1877,27 @@ object YouTube {
             .jsonPrimitive.content
     }
 
-    suspend fun accountInfo(): Result<AccountInfo> = runCatching {
-        val rawBody = innerTube.accountMenu(WEB_REMIX, overrideHl = "en").bodyAsText()
+    internal suspend fun channels(session: PlaybackAuthState): List<YouTubeChannel> {
+        if (!session.hasLoginCookie) return emptyList()
+        for (web in listOf(true, false)) {
+            try {
+                val body = innerTube.channelList(session, web).bodyAsText()
+                val channels = parseYouTubeChannels(Json.parseToJsonElement(body))
+                if (channels.isNotEmpty()) return channels
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Try the Music client if the web switcher is unavailable.
+            }
+        }
+        return emptyList()
+    }
+
+    suspend fun accountInfo(session: PlaybackAuthState = authState): Result<AccountInfo> = runCatching {
+        val rawBody = innerTube.accountMenu(WEB_REMIX, overrideHl = "en", session = session).bodyAsText()
         val parser = Json { ignoreUnknownKeys = true; explicitNulls = false }
         val response = parser.decodeFromString<AccountMenuResponse>(rawBody)
-        val accountInfo = response.actions.firstOrNull()
-            ?.openPopupAction?.popup?.multiPageMenuRenderer
-            ?.header?.activeAccountHeaderRenderer
-            ?.toAccountInfo()
+        val accountInfo = response.activeAccount()
             ?: throw IllegalStateException("Failed to get account info - user may not be logged in")
         val premiumSignal = runCatching {
             detectPremiumFromAccountMenu(parser.parseToJsonElement(rawBody) as? JsonObject)

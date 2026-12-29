@@ -13,6 +13,10 @@ private class MemoryPlaylistDao : LocalPlaylistDao {
     override suspend fun upsertPlaylist(entity: PlaylistEntity) { row = entity }
     override suspend fun updatePlaylist(entity: PlaylistEntity) { row = entity }
     override suspend fun upsertPlaylistSongs(entities: List<PlaylistSongEntity>) { rows.addAll(entities) }
+    override suspend fun nextPlaylistPosition(id: String) = (rows.maxOfOrNull { it.sortOrder } ?: -1) + 1
+    override suspend fun insertMissingPlaylistSongs(entities: List<PlaylistSongEntity>) {
+        for (item in entities) if (rows.none { it.songId == item.songId }) rows.add(item)
+    }
     override suspend fun clearPlaylistSongs(playlistId: String) { rows.clear() }
     override fun observePlaylistsWithSongs() = error("unexpected")
     override fun observePlaylistWithSongs(playlistId: String) = error("unexpected")
@@ -48,5 +52,47 @@ class SpotifyImportSaveTest {
             assertEquals(src, dao.row)
             assertEquals(songs, dao.getSongIdsForPlaylist(src.id))
         }
+    }
+
+    @Test
+    fun libraryShowsEmptyPlaylistsAndOnlyShrinksOnCompleteSync() = runBlocking {
+        val dao = MemoryPlaylistDao()
+        dao.addMissingSpotifyPlaylists(listOf(src))
+        assertEquals(src, dao.row)
+        dao.saveSpotifyImport(src, songs, 0)
+        dao.addMissingSpotifyPlaylists(listOf(src.copy(name = "Incoming")))
+        assertEquals(src, dao.row)
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { dao.saveSpotifyImport(src, songs.take(2), 1, librarySync = true) }
+        }
+        assertEquals(songs, dao.getSongIdsForPlaylist(src.id))
+        dao.saveSpotifyImport(src, songs.take(2), 0, librarySync = true)
+        assertEquals(songs.take(2), dao.getSongIdsForPlaylist(src.id))
+        dao.saveSpotifyImport(src, emptyList(), 0, librarySync = true)
+        assertEquals(emptyList<String>(), dao.getSongIdsForPlaylist(src.id))
+    }
+
+    @Test
+    fun checkpointsAppendInOrderAndNeverTruncateExistingTracks() = runBlocking {
+        val dao = MemoryPlaylistDao()
+        dao.addMissingSpotifyPlaylists(listOf(src))
+        dao.extendSpotifyImport(src.id, songs.take(5))
+        dao.extendSpotifyImport(src.id, songs.take(25))
+        dao.extendSpotifyImport(src.id, songs.reversed())
+        dao.extendSpotifyImport(src.id, songs.take(5))
+        assertEquals(songs.take(25), dao.getSongIdsForPlaylist(src.id))
+        dao.saveSpotifyImport(src, songs, 1, librarySync = true)
+        assertEquals(songs, dao.getSongIdsForPlaylist(src.id))
+    }
+
+    @Test
+    fun accountResyncAddsOnlyNewMembershipAndKeepsLocalOrder() = runBlocking {
+        val dao = MemoryPlaylistDao()
+        dao.addMissingSpotifyPlaylists(listOf(src))
+        dao.appendSpotifySongs(src.id, listOf("2", "1", "2"))
+        dao.appendSpotifySongs(src.id, listOf("1", "3", "2", "3"))
+        dao.appendSpotifySongs(src.id, listOf("3", "1"))
+        assertEquals(listOf("2", "1", "3"), dao.getSongIdsForPlaylist(src.id))
+        assertEquals(src, dao.row)
     }
 }

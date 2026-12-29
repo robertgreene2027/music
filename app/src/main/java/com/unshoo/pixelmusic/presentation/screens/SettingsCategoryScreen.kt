@@ -169,6 +169,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -866,7 +867,7 @@ fun SettingsCategoryScreen(
                                 )
                                 SettingsItem(
                                     title = stringResource(R.string.widget_studio_title),
-                                    subtitle = stringResource(R.string.widget_studio_desc),
+                                    subtitle = stringResource(R.string.pm_desc),
                                     leadingIcon = { Icon(Icons.Outlined.Widgets, null, tint = MaterialTheme.colorScheme.secondary) },
                                     trailingIcon = { Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                     onClick = { navController.navigateSafely(Screen.WidgetStudio.route) }
@@ -1005,8 +1006,8 @@ fun SettingsCategoryScreen(
                                         ctx, com.unshoo.pixelmusic.presentation.components.UiEffectPreferenceKeys.FULL_PLAYER_MORPH_CONTROLS, true
                                     )
                                     SwitchSettingItem(
-                                        title = "Animate controls on open",
-                                        subtitle = "Smoothly morph album art, title, and playback controls from the mini player",
+                                        title = stringResource(R.string.ui_label_animate_controls_on_open),
+                                        subtitle = stringResource(R.string.ui_label_smoothly_morph_album_art_title_and_playback_controls_from_the_min),
                                         checked = morphControls,
                                         onCheckedChange = { enabled ->
                                             prefScope.launch {
@@ -1252,13 +1253,13 @@ fun SettingsCategoryScreen(
                                     onPrimaryAction = {
                                         if (isJpInstalled) {
                                             com.unshoo.pixelmusic.utils.JapaneseDictionaryManager.deleteDictionary(context)
-                                            Toast.makeText(context, "Japanese dictionary removed", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, context.getString(R.string.ui_message_japanese_dictionary_removed), Toast.LENGTH_SHORT).show()
                                         } else if (!isJpDownloading) {
-                                            Toast.makeText(context, "Downloading Japanese dictionary...", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, context.getString(R.string.ui_message_downloading_japanese_dictionary), Toast.LENGTH_SHORT).show()
                                             coroutineScope.launch {
                                                 val success = com.unshoo.pixelmusic.utils.JapaneseDictionaryManager.downloadDictionary(context)
                                                 if (success) {
-                                                    Toast.makeText(context, "Japanese dictionary installed successfully!", Toast.LENGTH_LONG).show()
+                                                    Toast.makeText(context, context.getString(R.string.ui_message_japanese_dictionary_installed_successfully), Toast.LENGTH_LONG).show()
                                                 }
                                             }
                                         }
@@ -1305,6 +1306,20 @@ fun SettingsCategoryScreen(
                                     onCheckedChange = { settingsViewModel.setPerformanceModeEnabled(it) },
                                     leadingIcon = { Icon(Icons.Outlined.Speed, null, tint = MaterialTheme.colorScheme.secondary) }
                                 )
+                                val feedColors by settingsViewModel.feedColors.collectAsStateWithLifecycle(initialValue = null)
+                                feedColors?.let { prefs ->
+                                    for (home in listOf(true, false)) {
+                                        SwitchSettingItem(
+                                            title = stringResource(if (home) R.string.home_card_colors else R.string.explore_card_colors),
+                                            subtitle = stringResource(if (prefs.performance) R.string.feed_colors_paused else R.string.feed_colors_desc),
+                                            checked = prefs.enabled(home),
+                                            enabled = !prefs.performance,
+                                            onCheckedChange = { settingsViewModel.setFeedColors(home, it) },
+                                            leadingIcon = { Icon(androidx.compose.material.icons.Icons.Rounded.Palette, null,
+                                                tint = MaterialTheme.colorScheme.secondary) }
+                                        )
+                                    }
+                                }
                                 SwitchSettingItem(
                                     title = stringResource(R.string.settings_hardware_audio_offload_title),
                                     subtitle = stringResource(R.string.settings_hardware_audio_offload_desc),
@@ -2447,7 +2462,7 @@ fun SettingsCategoryScreen(
                                 editProxyType = ProxyType.HTTP
                                 settingsViewModel.resetProxyTestState()
                             },
-                            label = { Text("HTTP") }
+                            label = { Text(stringResource(R.string.ui_label_http)) }
                         )
                         FilterChip(
                             selected = editProxyType == ProxyType.SOCKS,
@@ -2455,7 +2470,7 @@ fun SettingsCategoryScreen(
                                 editProxyType = ProxyType.SOCKS
                                 settingsViewModel.resetProxyTestState()
                             },
-                            label = { Text("SOCKS5") }
+                            label = { Text(stringResource(R.string.ui_label_socks5)) }
                         )
                     }
                     
@@ -2466,7 +2481,7 @@ fun SettingsCategoryScreen(
                             settingsViewModel.resetProxyTestState()
                         },
                         label = { Text(stringResource(R.string.proxy_host)) },
-                        placeholder = { Text("e.g. 127.0.0.1") },
+                        placeholder = { Text(stringResource(R.string.ui_label_e_g_127_0_0_1)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

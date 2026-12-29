@@ -279,7 +279,8 @@ android {
     bundle {
         abi.enableSplit = true
         density.enableSplit = true
-        language.enableSplit = true
+        // The in-app picker must work offline even for languages outside the device list.
+        language.enableSplit = false
     }
 }
 
@@ -320,6 +321,7 @@ kotlin {
 }
 
 dependencies {
+    implementation(libs.androidx.datastore.preferences)
     // InnerTube dependencies merged
     implementation(libs.innertubex)
     implementation(libs.ktor.client.core)
@@ -432,9 +434,6 @@ dependencies {
     // implementation(libs.generativeai)
     implementation(libs.smooth.corner.rect.android.compose)
     implementation(libs.reorderables)
-    implementation(libs.androidx.glance)
-    implementation(libs.androidx.glance.appwidget)
-    implementation(libs.androidx.glance.material3)
     implementation(libs.pinyin4j.core)
     implementation(libs.accompanist.drawablepainter)
     implementation(libs.accompanist.permissions)

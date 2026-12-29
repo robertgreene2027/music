@@ -41,13 +41,16 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -76,12 +79,15 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RemoveCircle
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import com.unshoo.pixelmusic.data.spotify.SpotifySyncProgress
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -194,16 +200,22 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material3.Surface
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.LocalOverscrollFactory
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.runtime.CompositionLocalProvider
 import kotlin.math.roundToInt
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @OptIn(
     ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class,
-    ExperimentalMaterial3Api::class
+    ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class
 )
 @Composable
 fun PlaylistDetailScreen(
@@ -252,6 +264,13 @@ fun PlaylistDetailScreen(
             playlist.isYouTubeMusicPlaylist || playlist.id == "mixed_for_you_all" || playlist.id == "_downloaded_"
         } ?: listOf("VL", "PL", "OLAK", "RD", "LM", "FL", "_downloaded_").any { playlistId.startsWith(it) }
     }
+    val isSpotifyPlaylist = remember(currentPlaylist, playlistId) {
+        currentPlaylist?.source.equals("SPOTIFY", ignoreCase = true) || playlistId.startsWith("spotify_")
+    }
+    val spotifySyncRunning by playlistViewModel.isSyncingSpotifyLibrary.collectAsStateWithLifecycle()
+    val spotifyActiveKey by playlistViewModel.spotifyActiveKey.collectAsStateWithLifecycle()
+    val spotifyPlaylistKey = remember(playlistId) { playlistId.removePrefix("spotify_") }
+    val isThisSpotifyPlaylistActive = isSpotifyPlaylist && spotifySyncRunning && spotifyActiveKey == spotifyPlaylistKey
     val isPlaylistLiked = remember(uiState.playlists, currentPlaylist, playlistId) {
         val targetIds = setOf(playlistId.removePrefix("VL"), (currentPlaylist?.id ?: "").removePrefix("VL"))
         uiState.playlists.any { it.isYouTubeMusicPlaylist && it.id.removePrefix("VL") in targetIds }
@@ -285,7 +304,11 @@ fun PlaylistDetailScreen(
         }
     }
 
-    LaunchedEffect(playlistId) {
+    // One initial read. Refresh only when a sync batch changes this playlist's membership.
+    val liveSpotifySongCount = if (playlistId.startsWith("spotify_")) {
+        uiState.playlists.firstOrNull { it.id == playlistId }?.songIds?.size ?: -1
+    } else -1
+    LaunchedEffect(playlistId, liveSpotifySongCount) {
         playlistViewModel.loadPlaylistDetails(playlistId)
     }
 
@@ -546,6 +569,7 @@ fun PlaylistDetailScreen(
                     headerHeight = currentTopBarHeightDp,
                     headerImageRequestSize = headerImageRequestSize,
                     playlistColorScheme = playlistColorScheme,
+                    spotifyProgress = if (isThisSpotifyPlaylistActive) playlistViewModel.spotifyProgress else null,
                     onHeaderArtworkState = { state ->
                         if (state is AsyncImagePainter.State.Success) {
                             headerArtworkLoaded = true
@@ -678,7 +702,7 @@ fun PlaylistDetailScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text(text = "Done")
+                                Text(text = stringResource(R.string.ui_label_done))
                             }
                         }
                     }
@@ -696,12 +720,61 @@ fun PlaylistDetailScreen(
                                 if (isYoutubePlaylistHydrating) {
                                     CircularProgressIndicator(modifier = Modifier.size(42.dp))
                                     Spacer(Modifier.height(12.dp))
-                                    Text("Syncing playlist songs…", style = MaterialTheme.typography.titleMedium)
+                                    Text(stringResource(R.string.ui_label_syncing_playlist_songs), style = MaterialTheme.typography.titleMedium)
                                     Text(
-                                        "Songs will appear here automatically when YouTube Music hydration finishes.",
+                                        stringResource(R.string.ui_label_songs_will_appear_here_automatically_when_youtube_music_hydration),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                } else if (isThisSpotifyPlaylistActive ||
+                                    (isSpotifyPlaylist && spotifySyncRunning && playlistViewModel.isSpotifyQueued(spotifyPlaylistKey))
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(42.dp))
+                                    Spacer(Modifier.height(12.dp))
+                                    Text(
+                                        text = if (isThisSpotifyPlaylistActive) {
+                                            "Syncing Spotify playlist…"
+                                        } else {
+                                            "Queued to sync from Spotify…"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        modifier = Modifier.padding(horizontal = 24.dp),
+                                    )
+                                } else if (isSpotifyPlaylist) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_spotify),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(48.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = "No synced songs yet",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        modifier = Modifier.padding(horizontal = 24.dp),
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = "Tap below to fetch and match tracks from Spotify.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        modifier = Modifier.padding(horizontal = 32.dp),
+                                    )
+                                    Spacer(Modifier.height(16.dp))
+                                    FilledTonalButton(
+                                        onClick = { playlistViewModel.prioritizeSpotify(playlistId, forceRefresh = true) },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Sync,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Sync from Spotify")
+                                    }
                                 } else {
                                     Icon(Icons.Filled.MusicOff, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Spacer(Modifier.height(8.dp))
@@ -868,6 +941,18 @@ fun PlaylistDetailScreen(
         )
 
         val playbackActions = buildList {
+            if (isSpotifyPlaylist) {
+                add(
+                    SheetActionEntry(
+                        icon = rememberVectorPainter(Icons.Rounded.Sync),
+                        label = "Sync from Spotify",
+                        onClick = {
+                            showPlaylistOptionsSheet = false
+                            playlistViewModel.prioritizeSpotify(playlistId, forceRefresh = true)
+                        }
+                    )
+                )
+            }
             currentPlaylist?.takeIf { it.isYouTubeMusicPlaylist }?.let { playlist ->
                 add(
                     SheetActionEntry(
@@ -962,127 +1047,139 @@ fun PlaylistDetailScreen(
             emptyList()
         }
 
+        val sheetScrollState = rememberScrollState()
         ModalBottomSheet(
             onDismissRequest = { showPlaylistOptionsSheet = false },
             sheetState = sheetState,
             containerColor = colors.surfaceContainerLow,
-            tonalElevation = 4.dp,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+            tonalElevation = 0.dp,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = {
+                BottomSheetDefaults.DragHandle(
+                    modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
+                )
+            },
+            contentWindowInsets = {
+                BottomSheetDefaults.modalWindowInsets.union(
+                    WindowInsets.statusBarsIgnoringVisibility.only(WindowInsetsSides.Top)
+                )
+            },
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(bottom = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
+            CompositionLocalProvider(LocalOverscrollFactory provides null) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                        .verticalScroll(sheetScrollState, enabled = sheetScrollState.maxValue > 0)
+                        .padding(bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = playlistOptionsTitle,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontFamily = GoogleSansRounded,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.onSurface
-                    )
-                    currentPlaylist?.name?.let {
-                        Text(
-                            text = it,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontFamily = GoogleSansRounded,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                if (!isFolderPlaylist) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        if (canAddSongs) {
+                        Text(
+                            text = playlistOptionsTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontFamily = GoogleSansRounded,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.onSurface
+                        )
+                        currentPlaylist?.name?.let {
+                            Text(
+                                text = it,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontFamily = GoogleSansRounded,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (!isFolderPlaylist) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (canAddSongs) {
+                                PlaylistOptionsQuickAction(
+                                    modifier = Modifier.weight(1f),
+                                    icon = rememberVectorPainter(Icons.Rounded.Add),
+                                    label = addLabel,
+                                    containerColor = colors.primary,
+                                    contentColor = colors.onPrimary,
+                                    onClick = {
+                                        showPlaylistOptionsSheet = false
+                                        showAddSongsSheet = true
+                                    }
+                                )
+                            }
                             PlaylistOptionsQuickAction(
                                 modifier = Modifier.weight(1f),
-                                icon = rememberVectorPainter(Icons.Rounded.Add),
-                                label = addLabel,
-                                containerColor = colors.primary,
-                                contentColor = colors.onPrimary,
+                                icon = rememberVectorPainter(Icons.Rounded.RemoveCircle),
+                                label = removeLabel,
+                                containerColor = if (isRemoveModeEnabled) colors.secondaryContainer else colors.surfaceContainerHigh,
+                                contentColor = if (isRemoveModeEnabled) colors.onSecondaryContainer else colors.onSurface,
                                 onClick = {
                                     showPlaylistOptionsSheet = false
-                                    showAddSongsSheet = true
+                                    isRemoveModeEnabled = !isRemoveModeEnabled
+                                }
+                            )
+                            PlaylistOptionsQuickAction(
+                                modifier = Modifier.weight(1f),
+                                icon = painterResource(R.drawable.drag_order_icon),
+                                label = reorderLabel,
+                                containerColor = if (isReorderModeEnabled) colors.secondaryContainer else colors.surfaceContainerHigh,
+                                contentColor = if (isReorderModeEnabled) colors.onSecondaryContainer else colors.onSurface,
+                                onClick = {
+                                    showPlaylistOptionsSheet = false
+                                    isReorderModeEnabled = !isReorderModeEnabled
                                 }
                             )
                         }
-                        PlaylistOptionsQuickAction(
-                            modifier = Modifier.weight(1f),
-                            icon = rememberVectorPainter(Icons.Rounded.RemoveCircle),
-                            label = removeLabel,
-                            containerColor = if (isRemoveModeEnabled) colors.secondaryContainer else colors.surfaceContainerHigh,
-                            contentColor = if (isRemoveModeEnabled) colors.onSecondaryContainer else colors.onSurface,
-                            onClick = {
-                                showPlaylistOptionsSheet = false
-                                isRemoveModeEnabled = !isRemoveModeEnabled
-                            }
-                        )
-                        PlaylistOptionsQuickAction(
-                            modifier = Modifier.weight(1f),
-                            icon = painterResource(R.drawable.drag_order_icon),
-                            label = reorderLabel,
-                            containerColor = if (isReorderModeEnabled) colors.secondaryContainer else colors.surfaceContainerHigh,
-                            contentColor = if (isReorderModeEnabled) colors.onSecondaryContainer else colors.onSurface,
-                            onClick = {
-                                showPlaylistOptionsSheet = false
-                                isReorderModeEnabled = !isReorderModeEnabled
-                            }
-                        )
                     }
-                }
 
-                if (playbackActions.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        playbackActions.forEachIndexed { index, entry ->
-                            PlaylistActionItem(
-                                icon = entry.icon,
-                                label = entry.label,
-                                shape = playlistGroupedRowShape(index, playbackActions.size),
-                                isDestructive = entry.isDestructive,
-                                isDark = isDark,
-                                onClick = entry.onClick
-                            )
+                    if (playbackActions.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            playbackActions.forEachIndexed { index, entry ->
+                                PlaylistActionItem(
+                                    icon = entry.icon,
+                                    label = entry.label,
+                                    shape = playlistGroupedRowShape(index, playbackActions.size),
+                                    isDestructive = entry.isDestructive,
+                                    isDark = isDark,
+                                    onClick = entry.onClick
+                                )
+                            }
                         }
                     }
-                }
 
-                if (managementActions.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        managementActions.forEachIndexed { index, entry ->
-                            PlaylistActionItem(
-                                icon = entry.icon,
-                                label = entry.label,
-                                shape = playlistGroupedRowShape(index, managementActions.size),
-                                isDestructive = entry.isDestructive,
-                                isDark = isDark,
-                                onClick = entry.onClick
-                            )
+                    if (managementActions.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            managementActions.forEachIndexed { index, entry ->
+                                PlaylistActionItem(
+                                    icon = entry.icon,
+                                    label = entry.label,
+                                    shape = playlistGroupedRowShape(index, managementActions.size),
+                                    isDestructive = entry.isDestructive,
+                                    isDark = isDark,
+                                    onClick = entry.onClick
+                                )
+                            }
                         }
                     }
                 }
@@ -1368,30 +1465,30 @@ private fun PlaylistOptionsQuickAction(
     contentColor: Color,
     onClick: () -> Unit
 ) {
-    Row(
+    Column(
         modifier = modifier
-            .height(52.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .heightIn(min = 60.dp)
+            .clip(RoundedCornerShape(18.dp))
             .background(containerColor)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
     ) {
         Icon(
             painter = icon,
-            contentDescription = label,
+            contentDescription = null,
             tint = contentColor,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(20.dp)
         )
-        Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelMedium,
             fontFamily = GoogleSansRounded,
             fontWeight = FontWeight.SemiBold,
             color = contentColor,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -1432,31 +1529,31 @@ private fun PlaylistActionItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 66.dp)
+            .heightIn(min = 52.dp)
             .clip(shape)
             .background(rowBackground)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(36.dp)
                 .clip(CircleShape)
                 .background(badgeBackground),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 painter = icon,
-                contentDescription = label,
+                contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
         Spacer(modifier = Modifier.width(14.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.bodyLarge,
             fontFamily = GoogleSansRounded,
             fontWeight = FontWeight.Medium,
             color = labelColor,
@@ -1629,21 +1726,29 @@ private fun ExportPlaylistSheet(
             // Action buttons row
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(
                     onClick = onDismiss,
-                    modifier = Modifier.weight(1f),
-                    shape = CircleShape
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 ) {
                     Icon(Icons.Default.Clear, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(cancelLabel, style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        cancelLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 FilledTonalButton(
                     onClick = { if (selectedCsv) onSaveCsv() else onSaveM3u() },
-                    modifier = Modifier.weight(1.5f),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     shape = AbsoluteSmoothCornerShape(
                         cornerRadiusTL = 60.dp, smoothnessAsPercentTL = 60,
                         cornerRadiusTR = 14.dp, smoothnessAsPercentTR = 60,
@@ -1653,11 +1758,18 @@ private fun ExportPlaylistSheet(
                 ) {
                     Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(saveLabel, style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        saveLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 Button(
                     onClick = { if (selectedCsv) onShareCsv() else onShareM3u() },
-                    modifier = Modifier.weight(1.5f),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     shape = AbsoluteSmoothCornerShape(
                         cornerRadiusTL = 14.dp, smoothnessAsPercentTL = 60,
                         cornerRadiusTR = 60.dp, smoothnessAsPercentTR = 60,
@@ -1671,13 +1783,46 @@ private fun ExportPlaylistSheet(
                         modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = 90f }
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(shareLabel, style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        shareLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
     }
 }
 
+@Composable
+private fun SpotifySyncSubtitle(key: String, progress: StateFlow<SpotifySyncProgress?>) {
+    val current by progress.collectAsStateWithLifecycle()
+    val step = current?.takeIf { it.key == key && it.total > 0 }
+    val color = MaterialTheme.colorScheme.primary
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (step != null) {
+            CircularProgressIndicator(
+                progress = { step.done.toFloat() / step.total },
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
+                color = color,
+            )
+        }
+        Text(
+            text = if (step == null) stringResource(R.string.sync_status_syncing_ellipsis)
+                else stringResource(R.string.spotify_sync_song_progress, step.done, step.total),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CollapsingPlaylistTopBar(
     playlist: Playlist,
@@ -1686,6 +1831,7 @@ private fun CollapsingPlaylistTopBar(
     headerHeight: Dp,
     headerImageRequestSize: Size,
     playlistColorScheme: androidx.compose.material3.ColorScheme,
+    spotifyProgress: StateFlow<SpotifySyncProgress?>? = null,
     onHeaderArtworkState: ((AsyncImagePainter.State) -> Unit)? = null,
     onBackPressed: () -> Unit,
     showPlaylistOptionsSheet: () -> Unit,
@@ -1782,17 +1928,19 @@ private fun CollapsingPlaylistTopBar(
         )
 
         val playlistDisplaySongCount = playlist.displaySongCount ?: songs.size
-        val songCountLabel = remember(songs, playlistDisplaySongCount) {
+        val baseSongCountLabel = remember(songs, playlistDisplaySongCount) {
             context.getString(
                 R.string.presentation_batch_f_status_bullet_step,
                 formatSongCount(playlistDisplaySongCount),
                 formatTotalDuration(songs)
             )
         }
-
         CollapsibleCommonTopBar(
             title = playlist.name,
-            subtitle = songCountLabel,
+            subtitle = if (spotifyProgress == null) baseSongCountLabel else null,
+            supportingContent = if (spotifyProgress != null) {
+                { SpotifySyncSubtitle(playlist.id.removePrefix("spotify_"), spotifyProgress) }
+            } else null,
             collapseFraction = collapseFraction,
             headerHeight = headerHeight,
             onBackClick = onBackPressed,

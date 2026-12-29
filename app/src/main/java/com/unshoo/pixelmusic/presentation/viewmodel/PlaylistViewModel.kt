@@ -19,6 +19,8 @@ import com.unshoo.pixelmusic.data.remote.youtube.DatastoreRepository
 import com.unshoo.pixelmusic.data.repository.MusicRepository
 import unshoo.ianshulyadav.pixelmusic.innertube.YouTube
 import unshoo.ianshulyadav.pixelmusic.innertube.models.SongItem
+import com.unshoo.pixelmusic.data.spotify.SpotifyPlaylistSyncCoordinator
+import com.unshoo.pixelmusic.data.playlist.SpotifyParsedPlaylist
 import com.unshoo.pixelmusic.data.playlist.SpotifyPlaylistParser
 import com.unshoo.pixelmusic.data.playlist.SpotifyCandidate
 import com.unshoo.pixelmusic.data.playlist.SpotifyTrackMatcher
@@ -131,6 +133,7 @@ class PlaylistViewModel @Inject constructor(
     private val datastoreRepository: DatastoreRepository,
     private val persistenceManager: YouTubeLibraryPersistenceManager,
     private val youtubeLibrarySync: com.unshoo.pixelmusic.data.worker.YouTubeLibrarySyncManager,
+    private val spotifySync: SpotifyPlaylistSyncCoordinator,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -142,6 +145,12 @@ class PlaylistViewModel @Inject constructor(
 
     private val _syncingPlaylists = MutableStateFlow<Set<String>>(emptySet())
     val syncingPlaylists: StateFlow<Set<String>> = _syncingPlaylists.asStateFlow()
+
+    val spotifySyncStatus = spotifySync.status
+    val isSyncingSpotifyLibrary = spotifySync.running
+    val spotifyActiveKey = spotifySync.activeKey
+    val spotifyProgress = spotifySync.progress
+    fun isSpotifyQueued(key: String) = spotifySync.isQueued(key)
 
     private val _playlistSyncProgress = MutableStateFlow<Map<String, Pair<Int, Int>>>(emptyMap())
     val playlistSyncProgress: StateFlow<Map<String, Pair<Int, Int>>> = _playlistSyncProgress.asStateFlow()
@@ -269,6 +278,7 @@ class PlaylistViewModel @Inject constructor(
     }
 
     fun loadPlaylistDetails(playlistId: String) {
+        if (playlistId.startsWith("spotify_")) prioritizeSpotify(playlistId)
         loadPlaylistJob?.cancel()
         loadPlaylistJob = viewModelScope.launch(Dispatchers.IO) {
             val shouldKeepExisting = _uiState.value.currentPlaylistDetails?.id?.removePrefix("VL") == playlistId.removePrefix("VL")
@@ -880,6 +890,52 @@ class PlaylistViewModel @Inject constructor(
         }
     }
 
+    private suspend fun importSpotifyParsedPlaylist(
+        playlistId: String,
+        parsed: SpotifyParsedPlaylist,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ): SpotifyImportResult {
+        onProgress(0, parsed.tracks.size)
+        val matches = SpotifyTrackMatcher.resolve(parsed, { done, total ->
+            _playlistSyncProgress.update { it + (playlistId to (done to total)) }
+            onProgress(done, total)
+        }) { query ->
+            delay(150)
+            withContext(Dispatchers.IO) {
+                YouTube.search(query, YouTube.SearchFilter.FILTER_SONG).getOrThrow()
+                    .items.filterIsInstance<SongItem>().map { item ->
+                        SpotifyCandidate(item.id, item.title, item.artists.map { it.name }, item.duration, item)
+                    }
+            }
+        }
+        check(matches.songs.isNotEmpty()) { "No matching songs found for ${parsed.sourceCount} Spotify entries." }
+        withContext(Dispatchers.IO) {
+            val songs = matches.songs.map { it.toNativeSong() }
+            if (songs.isNotEmpty()) musicRepository.insertYoutubeSongs(songs)
+            val ids = matches.songs.map { YouTubeIdUtils.toUnifiedYoutubeSongId(it.id).toString() }
+            val cover = parsed.coverUrl ?: songs.firstOrNull()?.albumArtUriString
+            val playlist = Playlist(
+                id = playlistId,
+                name = parsed.title,
+                songIds = ids,
+                coverImageUri = cover,
+                source = "SPOTIFY"
+            )
+            playlistPreferencesRepository.saveSpotifyImport(playlist, matches.unmatched) { url ->
+                saveCoverImageToInternalStorage(Uri.parse(url), playlistId, 1f, 0f, 0f)
+            }
+        }
+        return SpotifyImportResult(playlistId, matches.songs.size, parsed.sourceCount, matches.unmatched, matches.duplicates)
+    }
+
+    fun syncSpotifyLibrary() {
+        spotifySync.syncPlaylistList()
+    }
+
+    fun prioritizeSpotify(id: String, forceRefresh: Boolean = false) {
+        spotifySync.syncPlaylistOnOpen(id, forceRefresh = forceRefresh)
+    }
+
     fun importFromSpotifyUrl(
         url: String,
         onProgress: (Int, Int) -> Unit,
@@ -899,39 +955,7 @@ class PlaylistViewModel @Inject constructor(
         viewModelScope.launch {
             val result: Result<SpotifyImportResult> = try {
                 val parsed = SpotifyPlaylistParser.parse(id)
-                onProgress(0, parsed.tracks.size)
-                val matches = SpotifyTrackMatcher.resolve(parsed, { done, total ->
-                    _playlistSyncProgress.update { it + (playlistId to (done to total)) }
-                    onProgress(done, total)
-                }) { query ->
-                    delay(150)
-                    withContext(Dispatchers.IO) {
-                        YouTube.search(query, YouTube.SearchFilter.FILTER_SONG).getOrThrow()
-                            .items.filterIsInstance<SongItem>().map { item ->
-                                SpotifyCandidate(item.id, item.title, item.artists.map { it.name }, item.duration, item)
-                            }
-                    }
-                }
-                check(matches.songs.isNotEmpty()) { "No matching songs found for ${parsed.sourceCount} Spotify entries." }
-                withContext(Dispatchers.IO) {
-                    val songs = matches.songs.map { it.toNativeSong() }
-                    musicRepository.insertYoutubeSongs(songs)
-                    val ids = matches.songs.map { YouTubeIdUtils.toUnifiedYoutubeSongId(it.id).toString() }
-                    val cover = parsed.coverUrl ?: songs.first().albumArtUriString
-                    val playlist = Playlist(
-                        id = playlistId,
-                        name = parsed.title,
-                        songIds = ids,
-                        coverImageUri = cover,
-                        source = "SPOTIFY"
-                    )
-                    playlistPreferencesRepository.saveSpotifyImport(playlist, matches.unmatched) { url ->
-                        saveCoverImageToInternalStorage(Uri.parse(url), playlistId, 1f, 0f, 0f)
-                    }
-                }
-                Result.success(
-                    SpotifyImportResult(playlistId, matches.songs.size, parsed.sourceCount, matches.unmatched, matches.duplicates)
-                )
+                Result.success(importSpotifyParsedPlaylist(playlistId, parsed, onProgress = onProgress))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1143,7 +1167,7 @@ class PlaylistViewModel @Inject constructor(
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Toast.makeText(context, "Playlist created, but YouTube Music could not save the cover.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, context.getString(R.string.ui_message_playlist_created_but_youtube_music_could_not_save_the_cover), Toast.LENGTH_LONG).show()
                 }
             }
             playlistPreferencesRepository.createPlaylist(
@@ -1472,7 +1496,7 @@ class PlaylistViewModel @Inject constructor(
             throw e
         } catch (e: Exception) {
             Log.w("PlaylistViewModel", "Playlist change failed", e)
-            android.widget.Toast.makeText(context, "Could not update the playlist. Check your YouTube Music connection.", android.widget.Toast.LENGTH_LONG).show()
+            android.widget.Toast.makeText(context, context.getString(R.string.ui_message_could_not_update_the_playlist_check_your_youtube_music_connection), android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -1731,7 +1755,7 @@ class PlaylistViewModel @Inject constructor(
                     cropPanY
                 )
                 if (newPath == null) {
-                    Toast.makeText(context, "Could not save selected cover image", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, context.getString(R.string.ui_message_could_not_save_selected_cover_image), Toast.LENGTH_SHORT).show()
                     return@launch
                 }
                 savedCoverPath = newPath
@@ -1751,7 +1775,7 @@ class PlaylistViewModel @Inject constructor(
                     throw e
                 } catch (e: Exception) {
                     newFile?.let { File(it).delete() }
-                    Toast.makeText(context, "Could not update YouTube Music cover. Check sign-in and playlist ownership.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, context.getString(R.string.ui_message_could_not_update_youtube_music_cover_check_sign_in_and_playlist_ownership), Toast.LENGTH_LONG).show()
                     return@launch
                 }
             }
@@ -2819,7 +2843,7 @@ class PlaylistViewModel @Inject constructor(
                         )
                         
                         withContext(Dispatchers.Main) {
-                            Toast.makeText(context, "Playlist sync successful!", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, context.getString(R.string.ui_message_playlist_sync_successful), Toast.LENGTH_SHORT).show()
                         }
                         
                         if (_uiState.value.currentPlaylistDetails?.id == playlistId) {
@@ -2827,14 +2851,14 @@ class PlaylistViewModel @Inject constructor(
                         }
                     } else {
                         withContext(Dispatchers.Main) {
-                            Toast.makeText(context, "Failed to sync playlist from YouTube", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, context.getString(R.string.ui_message_failed_to_sync_playlist_from_youtube), Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
             } catch (e: Exception) {
                 Log.e("PlaylistViewModel", "Failed to sync YouTube playlist: $playlistId", e)
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Sync failed: ${e.message}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, context.getString(R.string.ui_message_sync_failed_1_s, e.message), Toast.LENGTH_SHORT).show()
                 }
             } finally {
                 _syncingPlaylists.update { it - playlistId }

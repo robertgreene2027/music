@@ -39,6 +39,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,6 +60,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.unshoo.pixelmusic.data.preferences.AlbumArtPaletteStyle
+import com.unshoo.pixelmusic.presentation.components.FeedTint
+import com.unshoo.pixelmusic.presentation.components.LocalFeedTint
+import com.unshoo.pixelmusic.presentation.components.rememberFeedTintProgressState
+import com.unshoo.pixelmusic.presentation.components.LocalFeedArtworkMotion
 import com.unshoo.pixelmusic.presentation.components.SmartImage
 import com.unshoo.pixelmusic.presentation.components.SmartImageCompactListTargetSize
 import com.unshoo.pixelmusic.presentation.components.bounceClick
@@ -160,6 +167,8 @@ object SharedShapeTokens {
 object ArtworkCardPaletteCache {
     private data class PaletteKey(val argb: Int, val styleOrdinal: Int, val isDark: Boolean)
 
+    // Serialize cold HCT solves so several cards appearing together don't occupy all CPU cores.
+    private val paletteDispatcher = Dispatchers.Default.limitedParallelism(1)
     private val schemeCache = LruCache<Long, ColorSchemePair>(320)
     private val paletteCache = LruCache<PaletteKey, CardPalette>(384)
 
@@ -172,7 +181,7 @@ object ArtworkCardPaletteCache {
         isDark: Boolean,
     ): CardPalette {
         peekPalette(argb, style, isDark)?.let { return it }
-        return withContext(Dispatchers.Default) {
+        return withContext(paletteDispatcher) {
             paletteFor(argb, style, isDark)
         }
     }
@@ -210,7 +219,14 @@ object ArtworkCardPaletteCache {
 fun rememberSharedCardPalette(
     artworkUrl: String?,
     style: AlbumArtPaletteStyle = AlbumArtPaletteStyle.default,
-): CardPalette {
+): CardPalette = rememberSharedCardPaletteState(artworkUrl, style).value
+
+/** Draw-phase consumers can observe a cold tint transition without recomposing the card. */
+@Composable
+internal fun rememberSharedCardPaletteState(
+    artworkUrl: String?,
+    style: AlbumArtPaletteStyle,
+): State<CardPalette> {
     val isDark = LocalPixelMusicDarkTheme.current
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -223,29 +239,53 @@ fun rememberSharedCardPalette(
             onAccent = scheme.onPrimary,
         )
     }
+    val tint = LocalFeedTint.current
+    if (tint == FeedTint.Disabled || artworkUrl.isNullOrBlank()) return rememberUpdatedState(fallback)
     val initialPalette = remember(artworkUrl, style, isDark) {
         val cachedArgb = CardColorExtractor.peekColorArgb(artworkUrl)
         if (cachedArgb != null) ArtworkCardPaletteCache.peekPalette(cachedArgb, style, isDark) else null
     }
-    if (initialPalette != null) return initialPalette
+    if (initialPalette != null) return rememberUpdatedState(initialPalette)
 
     var resolvedPalette by remember(artworkUrl, style, isDark) { mutableStateOf<CardPalette?>(null) }
-    if (!artworkUrl.isNullOrBlank() && resolvedPalette == null) {
-        LaunchedEffect(artworkUrl, style, isDark) {
+    if (resolvedPalette == null) {
+        val motion = LocalFeedArtworkMotion.current
+        LaunchedEffect(artworkUrl, style, isDark, motion) {
+            motion?.awaitPaletteWindow()
             val cachedArgb = CardColorExtractor.peekColorArgb(artworkUrl)
             val argb = if (cachedArgb != null) {
                 cachedArgb
             } else {
                 // Short debounce cancels extraction when the user flings straight past a card.
                 delay(120L)
+                motion?.awaitPaletteWindow()
                 CardColorExtractor.extractColorArgb(context, artworkUrl)
             }
             if (argb != null) {
-                resolvedPalette = ArtworkCardPaletteCache.resolvePaletteAsync(argb, style, isDark)
+                motion?.awaitPaletteWindow()
+                val palette = ArtworkCardPaletteCache.resolvePaletteAsync(argb, style, isDark)
+                motion?.awaitPaletteWindow()
+                resolvedPalette = palette
             }
         }
     }
-    return resolvedPalette ?: fallback
+    val palette = resolvedPalette ?: return rememberUpdatedState(fallback)
+    if (tint != FeedTint.Blend || palette == fallback) return rememberUpdatedState(palette)
+    val progress = rememberFeedTintProgressState(artworkUrl, style, isDark)
+    return remember(progress, fallback, palette) {
+        derivedStateOf {
+            val t = progress.value
+            if (t >= 1f) return@derivedStateOf palette
+            fun blend(from: Color, to: Color) = androidx.compose.ui.graphics.lerp(from, to, t)
+            CardPalette(
+                blend(fallback.container, palette.container),
+                blend(fallback.content, palette.content),
+                blend(fallback.subContent, palette.subContent),
+                blend(fallback.accent, palette.accent),
+                blend(fallback.onAccent, palette.onAccent),
+            )
+        }
+    }
 }
 
 /** Shared pill width-bucket table used by both Quick Picks and Recently Played. */

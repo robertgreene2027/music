@@ -26,7 +26,8 @@ enum class ExternalServiceAccount {
     TELEGRAM,
     GOOGLE_DRIVE,
     YOUTUBE,
-    LISTENBRAINZ
+    LISTENBRAINZ,
+    SPOTIFY
 }
 
 data class ExternalAccountUiModel(
@@ -35,7 +36,9 @@ data class ExternalAccountUiModel(
     val accountLabel: String,
     val syncedContentLabel: String,
     val isLoggingOut: Boolean,
-    val isSyncEnabled: Boolean = true
+    val isSyncEnabled: Boolean = true,
+    val handle: String = "",
+    val avatarUrl: String = "",
 )
 
 data class AccountsUiState(
@@ -52,8 +55,51 @@ class AccountsViewModel @Inject constructor(
     private val datastoreRepository: com.unshoo.pixelmusic.data.remote.youtube.DatastoreRepository,
     private val syncManager: com.unshoo.pixelmusic.data.worker.SyncManager,
     private val userPreferencesRepository: UserPreferencesRepository,
+    private val spotifyAccountRepository: com.unshoo.pixelmusic.data.spotify.SpotifyAccountRepository,
+    private val spotifyPreferences: com.unshoo.pixelmusic.data.spotify.SpotifyPreferences,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
+
+    init {
+        viewModelScope.launch {
+            spotifyPreferences.needsProfile.distinctUntilChanged().collect { pending ->
+                if (!pending) return@collect
+                try {
+                    if (!spotifyPreferences.claimProfileLookup()) return@collect
+                    refreshSpotifyProfile()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Optional profile lookup. The account remains connected.
+                }
+            }
+        }
+        viewModelScope.launch {
+            // One-time backfill for existing sessions that saved displayName before avatarUrl existed.
+            val connected = spotifyPreferences.getSpdc() != null
+            if (connected && (spotifyPreferences.getDisplayName().isNullOrBlank() || spotifyPreferences.getAvatarUrl().isNullOrBlank())) {
+                try {
+                    refreshSpotifyProfile()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Optional profile lookup.
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshSpotifyProfile() {
+        val session = spotifyPreferences.getSpdc() ?: return
+        val profile = spotifyAccountRepository.fetchUserProfile() ?: return
+        if (spotifyPreferences.getSpdc() != session) return
+        if (!profile.displayName.isNullOrBlank()) {
+            spotifyPreferences.saveDisplayName(profile.displayName)
+        }
+        if (!profile.avatarUrl.isNullOrBlank()) {
+            spotifyPreferences.saveAvatarUrl(profile.avatarUrl)
+        }
+    }
 
     val isSyncing = syncManager.isSyncing
 
@@ -102,6 +148,20 @@ class AccountsViewModel @Inject constructor(
         }
     }
 
+    val spotifySyncPlaylistsAndLikes: StateFlow<Boolean> = spotifyPreferences.syncPlaylistsAndLikes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val spotifySeedingEnabled: StateFlow<Boolean> = spotifyPreferences.seedingEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    fun toggleSpotifySyncPlaylistsAndLikes(enabled: Boolean) {
+        viewModelScope.launch { spotifyPreferences.setSyncPlaylistsAndLikes(enabled) }
+    }
+
+    fun toggleSpotifySeedingEnabled(enabled: Boolean) {
+        viewModelScope.launch { spotifyPreferences.setSeedingEnabled(enabled) }
+    }
+
     private val loggingOutServices = MutableStateFlow<Set<ExternalServiceAccount>>(emptySet())
 
     private val telegramStateFlow = combine(
@@ -121,7 +181,9 @@ class AccountsViewModel @Inject constructor(
     }
 
     private val youtubeStateFlow = combine(
-        datastoreRepository.cookies.map { it.toRawCookie().isNotEmpty() }.distinctUntilChanged(),
+        datastoreRepository.cookies.map {
+            unshoo.ianshulyadav.pixelmusic.innertube.PlaybackAuthState(cookie = it.raw).hasLoginCookie
+        }.distinctUntilChanged(),
         com.unshoo.pixelmusic.data.database.youtube.AppDatabase.getInstance(context).playlistRepository().observeAll().map { it.size }
     ) { connected, playlistCount ->
         connected to playlistCount
@@ -152,20 +214,30 @@ class AccountsViewModel @Inject constructor(
         }
         .onStart { emit(null) }
 
+    private val spotifyStateFlow = combine(
+        spotifyPreferences.isConnected,
+        spotifyPreferences.displayName,
+        spotifyPreferences.avatarUrl
+    ) { connected, displayName, avatarUrl ->
+        Triple(connected, displayName, avatarUrl)
+    }
+
     val uiState: StateFlow<AccountsUiState> = combine(
         combine(
             listOf(
                 telegramStateFlow,
                 gDriveStateFlow,
                 youtubeStateFlow,
-                listenBrainzStateFlow
+                listenBrainzStateFlow,
+                spotifyStateFlow
             )
         ) { it.toList() },
         loggingOutServices,
-        datastoreRepository.ytUsername,
+        combine(datastoreRepository.ytUsername, datastoreRepository.ytHandle, datastoreRepository.ytAvatarUrl, ::Triple),
         telegramUsernameFlow,
         datastoreRepository.syncEnabled
-    ) { states, activeLogouts, ytName, tgName, ytSyncEnabled ->
+    ) { states, activeLogouts, ytProfile, tgName, ytSyncEnabled ->
+        val (ytName, ytHandle, ytAvatar) = ytProfile
         val (telegramConnected, telegramChannelCount) = (states.getOrNull(0) as? Pair<*, *>)?.let { (it.first as? Boolean ?: false) to (it.second as? Int ?: 0) } ?: (false to 0)
         val (gDriveConnected, gDriveFolderCount) = (states.getOrNull(1) as? Pair<*, *>)?.let { (it.first as? Boolean ?: false) to (it.second as? Int ?: 0) } ?: (false to 0)
         val (youtubeConnected, youtubePlaylistCount) = (states.getOrNull(2) as? Pair<*, *>)?.let { (it.first as? Boolean ?: false) to (it.second as? Int ?: 0) } ?: (false to 0)
@@ -173,6 +245,10 @@ class AccountsViewModel @Inject constructor(
         val listenBrainzConnected = listenBrainzState?.first as? Boolean ?: false
         val listenBrainzUsername = listenBrainzState?.second as? String ?: ""
         val listenBrainzScrobbleEnabled = listenBrainzState?.third as? Boolean ?: false
+        val spotifyState = states.getOrNull(4) as? Triple<*, *, *>
+        val spotifyConnected = spotifyState?.first as? Boolean ?: false
+        val spotifyDisplayName = spotifyState?.second as? String
+        val spotifyAvatarUrl = spotifyState?.third as? String
 
         val calculatedUserName = when {
             gDriveConnected && !gDriveRepository.userDisplayName.isNullOrBlank() -> gDriveRepository.userDisplayName
@@ -221,6 +297,8 @@ class AccountsViewModel @Inject constructor(
                     ExternalAccountUiModel(
                         service = ExternalServiceAccount.YOUTUBE,
                         title = "YouTube Client",
+                        handle = ytHandle,
+                        avatarUrl = ytAvatar,
                         accountLabel = if (ytName.isNotBlank()) ytName else "YouTube session connected",
                         syncedContentLabel = if (ytSyncEnabled) formatCount(
                             count = youtubePlaylistCount,
@@ -243,6 +321,18 @@ class AccountsViewModel @Inject constructor(
                     )
                 )
             }
+            if (spotifyConnected) {
+                add(
+                    ExternalAccountUiModel(
+                        service = ExternalServiceAccount.SPOTIFY,
+                        title = "Spotify",
+                        accountLabel = spotifyDisplayName?.takeIf { it.isNotBlank() } ?: "Spotify session connected",
+                        syncedContentLabel = "Playlists & Liked Songs",
+                        isLoggingOut = ExternalServiceAccount.SPOTIFY in activeLogouts,
+                        avatarUrl = spotifyAvatarUrl.orEmpty()
+                    )
+                )
+            }
         }
 
         val disconnectedServices = buildList {
@@ -250,6 +340,7 @@ class AccountsViewModel @Inject constructor(
             if (!gDriveConnected) add(ExternalServiceAccount.GOOGLE_DRIVE)
             if (!youtubeConnected) add(ExternalServiceAccount.YOUTUBE)
             if (!listenBrainzConnected) add(ExternalServiceAccount.LISTENBRAINZ)
+            if (!spotifyConnected) add(ExternalServiceAccount.SPOTIFY)
         }
 
         AccountsUiState(
@@ -284,6 +375,12 @@ class AccountsViewModel @Inject constructor(
                             userPreferencesRepository.setListenBrainzAccount("", "")
                             com.unshoo.pixelmusic.data.listenbrainz.ListenBrainz.token = null
                             com.unshoo.pixelmusic.data.listenbrainz.ListenBrainz.username = null
+                        }
+                        ExternalServiceAccount.SPOTIFY -> {
+                            spotifyPreferences.clearConnection()
+                            val cookieManager = android.webkit.CookieManager.getInstance()
+                            cookieManager.removeAllCookies(null)
+                            cookieManager.flush()
                         }
                     }
                 }

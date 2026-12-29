@@ -15,7 +15,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +25,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -37,7 +35,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import android.widget.Toast
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -80,7 +77,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.runtime.key
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import kotlinx.coroutines.launch
@@ -102,9 +98,7 @@ import androidx.compose.ui.unit.sp
 import com.unshoo.pixelmusic.data.model.Song
 import com.unshoo.pixelmusic.presentation.components.SmartImage
 import com.unshoo.pixelmusic.data.preferences.QuickPicksDisplayMode
-import com.unshoo.pixelmusic.presentation.utils.CardColorExtractor
 import com.unshoo.pixelmusic.presentation.utils.itemsUnique
-import com.unshoo.pixelmusic.presentation.utils.rememberDominantCardColor
 import com.unshoo.pixelmusic.ui.theme.GoogleSansRounded
 import kotlin.math.absoluteValue
 import kotlinx.coroutines.delay
@@ -125,14 +119,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 // Pill sizes match Home's Recently Played pills.
-private val QuickPicksPillHeight = SongPillMetrics.Height
-private val QuickPicksPillSpacing = 8.dp
-private const val QuickPicksPillsPerColumn = 3
-private const val QuickPicksLimit = 48
 private const val QuickPicksListLimit = 24
-
-private data class QuickPicksPillCell(val song: Song, val width: Dp)
-private data class QuickPicksPillRow(val pills: List<QuickPicksPillCell>, val contentWidth: Dp)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -146,10 +133,11 @@ fun QuickPicksSection(
     onPlayNext: ((Song) -> Unit)? = null,
     onAddToQueue: ((Song) -> Unit)? = null,
     onDownload: ((Song) -> Unit)? = null,
-    playerViewModel: PlayerViewModel = hiltViewModel(),
+    playerViewModel: PlayerViewModel,
     songInfoViewModel: SongInfoBottomSheetViewModel = hiltViewModel(),
     /** False when the caller draws its own section header (Explore). */
     showHeader: Boolean = true,
+    autoAdvanceClassic: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     if (songs.isEmpty()) return
@@ -169,11 +157,11 @@ fun QuickPicksSection(
 
     val handlePlayNext: (Song) -> Unit = onPlayNext ?: { song ->
         playerViewModel.addSongNextToQueue(song)
-        Toast.makeText(context, "Playing next", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, context.getString(R.string.ui_message_playing_next), Toast.LENGTH_SHORT).show()
     }
     val handleAddToQueue: (Song) -> Unit = onAddToQueue ?: { song ->
         playerViewModel.addSongToQueue(song)
-        Toast.makeText(context, "Added to queue", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, context.getString(R.string.ui_message_added_to_queue), Toast.LENGTH_SHORT).show()
     }
     val handleDownload: (Song) -> Unit = onDownload ?: { song ->
         if (song.telegramFileId != null && song.youtubeId == null) {
@@ -181,7 +169,7 @@ fun QuickPicksSection(
         } else {
             songInfoViewModel.downloadYoutubeSong(song)
         }
-        Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, context.getString(R.string.ui_message_download_started), Toast.LENGTH_SHORT).show()
     }
 
     Column(
@@ -347,8 +335,8 @@ fun QuickPicksSection(
             }
 
             // Pause automatic movement during manual scrolling.
-            LaunchedEffect(limitSongs) {
-                if (limitSongs.isEmpty()) return@LaunchedEffect
+            LaunchedEffect(limitSongs, autoAdvanceClassic) {
+                if (!autoAdvanceClassic || limitSongs.isEmpty()) return@LaunchedEffect
                 while (isActive) {
                     snapshotFlow { lazyListState.isScrollInProgress }
                         .filter { !it }
@@ -568,43 +556,18 @@ fun QuickPicksSection(
                 }
             }
         } else {
-            // Same look as Recently Played: three staggered rows, each pill as wide as its
-            // text needs and coloured from its own artwork, scrolled together.
-            val rows = remember(songs) {
-                val count = minOf((songs.size / 3) * 3, QuickPicksLimit, QuickPicksListLimit)
-                buildQuickPickRows(songs.take(count))
-            }
-            val sectionHeight = if (rows.isEmpty()) 0.dp else
-                QuickPicksPillHeight * QuickPicksPillsPerColumn + QuickPicksPillSpacing * (QuickPicksPillsPerColumn - 1)
-            val maxRowWidth = remember(rows) { rows.maxOfOrNull { it.contentWidth } ?: 0.dp }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(sectionHeight)
-                    .horizontalScroll(rememberScrollState())
-            ) {
-                Column(
-                    modifier = Modifier
-                        .width(maxRowWidth + 16.dp)
-                        .padding(horizontal = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(QuickPicksPillSpacing)
-                ) {
-                    rows.forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(QuickPicksPillSpacing)) {
-                            row.pills.forEach { cell ->
-                                key(cell.song.id) {
-                                    QuickPickPill(
-                                        song = cell.song,
-                                        width = cell.width,
-                                        isCurrent = cell.song.id == (currentPlayingId ?: currentSongId),
-                                        isPlaying = cell.song.id == activePlayingSongId,
-                                        onClick = { onSongClick(cell.song) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+            val count = minOf(songs.size, QuickPicksListLimit)
+            SongPillRail(count, PaddingValues(horizontal = 8.dp)) { index ->
+                val song = songs[index]
+                QuickPickPill(
+                    song = song,
+                    width = remember(song.title, song.displayArtist) {
+                        SongPillMetrics.widthFor(song.title, song.displayArtist)
+                    },
+                    isCurrent = song.id == (currentPlayingId ?: currentSongId),
+                    isPlaying = song.id == activePlayingSongId,
+                    onClick = { onSongClick(song) }
+                )
             }
         }
     }
@@ -751,28 +714,7 @@ internal fun EqualizerAnimation(
 internal fun rememberAlbumVibrantColor(
     imageUrl: String?,
     fallbackColor: Color
-): Color {
-    val context = LocalContext.current
-    val initialArgb = remember(imageUrl) {
-        if (!imageUrl.isNullOrBlank()) CardColorExtractor.peekColorArgb(imageUrl) else null
-    }
-    var targetColor by remember(imageUrl, fallbackColor) {
-        mutableStateOf(if (initialArgb != null) Color(initialArgb) else fallbackColor)
-    }
-
-    if (initialArgb == null && !imageUrl.isNullOrBlank()) {
-        LaunchedEffect(imageUrl, fallbackColor) {
-            delay(150L)
-            val argb = CardColorExtractor.peekColorArgb(imageUrl)
-                ?: CardColorExtractor.extractColorArgb(context, imageUrl)
-            if (argb != null) {
-                targetColor = Color(argb)
-            }
-        }
-    }
-
-    return targetColor
-}
+): Color = rememberArtworkCardColor(imageUrl, fallbackColor, false) { argb, _ -> Color(argb) }
 
 @Composable
 private fun QuickPickPill(
@@ -801,22 +743,6 @@ private fun QuickPickPill(
     )
 }
 
-private fun buildQuickPickRows(songs: List<Song>): List<QuickPicksPillRow> {
-    val groups = songs.chunked(QuickPicksPillsPerColumn).take(QuickPicksLimit / QuickPicksPillsPerColumn)
-    // Each pill sized to its own text, so the rows stagger like Recently Played.
-    val columns = groups.map { group -> group.map { QuickPicksPillCell(it, SongPillMetrics.widthFor(it.title, it.displayArtist)) } }
-    // Transpose columns -> rows
-    val rows = mutableListOf<QuickPicksPillRow>()
-    for (rowIdx in 0 until QuickPicksPillsPerColumn) {
-        val pills = columns.mapNotNull { col -> col.getOrNull(rowIdx) }
-        if (pills.isEmpty()) continue
-        val totalWidth = pills.sumOf { it.width.value.toDouble() }.dp +
-                QuickPicksPillSpacing * (pills.size - 1)
-        rows.add(QuickPicksPillRow(pills, totalWidth))
-    }
-    return rows
-}
-
 /** Quick pick options: play next, add to queue, download. */
 @Composable
 private fun QuickPickOptionsMenu(
@@ -840,7 +766,7 @@ private fun QuickPickOptionsMenu(
             DropdownMenuItem(
                 text = {
                     Text(
-                        text = "Play next",
+                        text = stringResource(R.string.ui_label_play_next),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium
                     )
@@ -860,7 +786,7 @@ private fun QuickPickOptionsMenu(
             DropdownMenuItem(
                 text = {
                     Text(
-                        text = "Add to queue",
+                        text = stringResource(R.string.ui_label_add_to_queue),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium
                     )
@@ -880,7 +806,7 @@ private fun QuickPickOptionsMenu(
             DropdownMenuItem(
                 text = {
                     Text(
-                        text = "Download",
+                        text = stringResource(R.string.ui_label_download),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium
                     )

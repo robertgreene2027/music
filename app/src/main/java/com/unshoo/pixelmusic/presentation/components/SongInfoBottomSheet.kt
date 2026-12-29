@@ -102,7 +102,6 @@ import com.unshoo.pixelmusic.presentation.viewmodel.PlayerViewModel
 import androidx.compose.material.icons.rounded.Shuffle
 import kotlinx.coroutines.launch
 
-import androidx.compose.ui.graphics.TransformOrigin
 import com.unshoo.pixelmusic.presentation.screens.TabAnimation
 import com.unshoo.pixelmusic.ui.theme.GoogleSansRounded
 import com.unshoo.pixelmusic.utils.AudioMetaUtils
@@ -319,7 +318,6 @@ fun SongInfoBottomSheet(
                         // prevent it from becoming an IME connection target.
                         // EditSongSheet owns a separate, unrestricted window.
                         window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
-                        WindowCompat.setDecorFitsSystemWindows(window, false)
                         break
                     }
                     parent = parent.parent
@@ -522,7 +520,7 @@ fun SongInfoBottomSheet(
                                                             clipboard.setPrimaryClip(ClipData.newPlainText("PixelMusic link", link))
                                                             Toast.makeText(
                                                                 context,
-                                                                "PixelMusic link copied to clipboard",
+                                                                context.getString(R.string.ui_message_pixelmusic_link_copied_to_clipboard),
                                                                 Toast.LENGTH_SHORT
                                                             ).show()
 
@@ -939,7 +937,7 @@ fun SongInfoBottomSheet(
                                                 val providerText = songLocationInfo.provider
                                                 if (!providerText.isNullOrBlank()) {
                                                     SongInfoSegmentedListItem(
-                                                        headline = "Provider",
+                                                        headline = stringResource(R.string.ui_label_provider),
                                                         supporting = providerText,
                                                         icon = if (songLocationInfo.isCloud) Icons.Rounded.Cloud else Icons.Rounded.AudioFile,
                                                         iconDescription = stringResource(R.string.cd_provider_icon),
@@ -950,7 +948,7 @@ fun SongInfoBottomSheet(
                                                 val filePathText = songLocationInfo.filePath
                                                 if (!filePathText.isNullOrBlank()) {
                                                     SongInfoSegmentedListItem(
-                                                        headline = "Path",
+                                                        headline = stringResource(R.string.ui_label_path),
                                                         supporting = filePathText,
                                                         icon = Icons.Rounded.AudioFile,
                                                         iconDescription = stringResource(R.string.cd_file_icon),
@@ -1007,7 +1005,6 @@ fun SongInfoBottomSheet(
                                 pagerState.animateScrollToPage(0)
                             }
                         },
-                        transformOrigin = TransformOrigin(0f, 0.5f)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1041,7 +1038,6 @@ fun SongInfoBottomSheet(
                                 pagerState.animateScrollToPage(1)
                             }
                         },
-                        transformOrigin = TransformOrigin(1f, 0.5f)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

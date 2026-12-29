@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
+import com.unshoo.pixelmusic.presentation.components.rememberFeedListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -160,14 +160,19 @@ fun ExploreScreen(
     val selectedCategory = exploreUiState.selectedFilter
     val quickPicksRaw by quickPicksViewModel.quickPicks.collectAsStateWithLifecycle()
     val ytHomeQuickPicks = exploreUiState.preparedYtHomeQuickPicks
+    val picksCategory by quickPicksViewModel.selectedCategory.collectAsStateWithLifecycle()
+    LaunchedEffect(selectedCategory, isLocalMode) {
+        quickPicksViewModel.setCategory(if (isLocalMode) "Local" else selectedCategory)
+    }
     val effectiveQuickPicks = when {
+        !selectedCategory.equals("All", ignoreCase = true) ->
+            if (picksCategory == selectedCategory) quickPicksRaw else emptyList()
         !isEffectivelyOnline -> ytHomeQuickPicks.ifEmpty { quickPicksRaw }
-        !selectedCategory.equals("All", ignoreCase = true) -> quickPicksRaw.ifEmpty { ytHomeQuickPicks }
         ytHomeQuickPicks.isNotEmpty() -> ytHomeQuickPicks
         else -> quickPicksRaw
     }
     val quickPicks by produceState(
-        initialValue = if (!isEffectivelyOnline && ytHomeQuickPicks.isNotEmpty()) ytHomeQuickPicks else effectiveQuickPicks,
+        initialValue = effectiveQuickPicks,
         effectiveQuickPicks,
         isEffectivelyOnline
     ) {
@@ -189,7 +194,6 @@ fun ExploreScreen(
             "Party",
             "Romance",
             "Feel good",
-            "Podcasts",
             "Sleep",
             "Local"
         )
@@ -198,6 +202,7 @@ fun ExploreScreen(
         val fetchedTitles = exploreUiState.moodChips.map { it.title }
         (listOf("All") + fetchedTitles + defaultYouTubeCategories + categories)
             .distinct()
+            .filter { com.unshoo.pixelmusic.presentation.viewmodel.isQuickPicksMusicCategory(it) }
             .filterNot { com.unshoo.pixelmusic.utils.ContentFilterUtils.isBlockedExploreCategory(it) }
     }
     val isLocalSelected = isLocalMode || selectedCategory.equals("Local", ignoreCase = true)
@@ -253,11 +258,11 @@ fun ExploreScreen(
     var isManualRefreshing by remember { mutableStateOf(false) }
     val isRefreshing = exploreUiState.isRefreshing || isManualRefreshing
 
-    val listState = rememberLazyListState()
+    val listState = rememberFeedListState()
 
     val density = androidx.compose.ui.platform.LocalDensity.current
     val scrollThresholdPx = remember(density) { with(density) { 16.dp.toPx() } }
-    val isScrolled by remember {
+    val isScrolled by remember(listState, scrollThresholdPx) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > scrollThresholdPx }
     }
 
@@ -354,27 +359,32 @@ fun ExploreScreen(
     }
 
     // Jump back in: Remote jumpBackIn when online -> Local rotatory history strictly when offline
-    val jumpBackInTracks = if (isEffectivelyOnline) {
-        feedData.jumpBackIn.filter { it.url !in chartVideoIds && it.name !in chartVideoIds }
-    } else {
-        if (exploreUiState.localHighlyRotatoryTracks.isNotEmpty()) {
-            exploreUiState.localHighlyRotatoryTracks.filter { it.url !in chartVideoIds && it.name !in chartVideoIds }
-        } else if (recentlyAddedToDisplay.isNotEmpty()) {
-            recentlyAddedToDisplay.take(15).map { song ->
-                RecentTrack(
-                    name = song.title,
-                    artist = RecentTrackArtistRef(name = song.displayArtist),
-                    album = RecentTrackArtistRef(name = song.album),
-                    image = song.albumArtUriString?.let { listOf(com.unshoo.pixelmusic.data.feed.ImageDto(it, "extralarge")) }.orEmpty(),
-                    url = song.id
-                )
-            }
-        } else emptyList()
-    }.let { tracks ->
-        if (pureYtMusicOnly) {
-            tracks.filterNot { ContentFilterUtils.isVideoTitle(it.name) }
+    val jumpBackInTracks = remember(
+        isEffectivelyOnline, feedData.jumpBackIn, exploreUiState.localHighlyRotatoryTracks,
+        recentlyAddedToDisplay, chartVideoIds, pureYtMusicOnly
+    ) {
+        if (isEffectivelyOnline) {
+            feedData.jumpBackIn.filter { it.url !in chartVideoIds && it.name !in chartVideoIds }
         } else {
-            tracks
+            if (exploreUiState.localHighlyRotatoryTracks.isNotEmpty()) {
+                exploreUiState.localHighlyRotatoryTracks.filter { it.url !in chartVideoIds && it.name !in chartVideoIds }
+            } else if (recentlyAddedToDisplay.isNotEmpty()) {
+                recentlyAddedToDisplay.take(15).map { song ->
+                    RecentTrack(
+                        name = song.title,
+                        artist = RecentTrackArtistRef(name = song.displayArtist),
+                        album = RecentTrackArtistRef(name = song.album),
+                        image = song.albumArtUriString?.let { listOf(com.unshoo.pixelmusic.data.feed.ImageDto(it, "extralarge")) }.orEmpty(),
+                        url = song.id
+                    )
+                }
+            } else emptyList()
+        }.let { tracks ->
+            if (pureYtMusicOnly) {
+                tracks.filterNot { ContentFilterUtils.isVideoTitle(it.name) }
+            } else {
+                tracks
+            }
         }
     }
 
@@ -465,11 +475,11 @@ fun ExploreScreen(
         val hasId: (Song) -> Boolean = { !it.id.startsWith("youtube_") || it.id.length > "youtube_".length }
 
         // 1. Speed Dial: your history and rotation first (songs with artwork), then Quick Picks.
-        val historySongs = jumpBackInTracks.mapNotNull { track ->
+        val historySongs = jumpBackInTracks.asSequence().mapNotNull { track ->
             exploreUiState.localSongs[track.url]
                 ?: track.toSong().takeIf { it.id.startsWith("youtube_") && hasId(it) }
         }
-        val rotationSongs = heavyToDisplay.map { it.toSong() }.filter { it.id.startsWith("youtube_") && hasId(it) }
+        val rotationSongs = heavyToDisplay.asSequence().map { it.toSong() }.filter { it.id.startsWith("youtube_") && hasId(it) }
         val speedDialSongs = mutableListOf<Song>()
         for (song in historySongs + rotationSongs + quickPicks) {
             if (speedDialSongs.size >= 9) break
@@ -494,21 +504,6 @@ fun ExploreScreen(
 
     val ytSpeedDialItems = exploreUiState.preparedSpeedDialItems
     val paletteStyle by playerViewModel.albumArtPaletteStyle.collectAsStateWithLifecycle()
-    // Warm only above-the-fold card ARGB colors (no HCT warm-up, no 96-URL flood competing with SmartImage).
-    val cardArtworkUrls = remember(allFeed.quickPicks, ytSpeedDialItems, allFeed.speedDial, mixesToDisplay) {
-        buildList(capacity = 16) {
-            allFeed.quickPicks.take(6).forEach { it.albumArtUriString?.takeIf(String::isNotBlank)?.let(this::add) }
-            ytSpeedDialItems.take(6).forEach { it.thumbnail?.takeIf(String::isNotBlank)?.let(this::add) }
-            allFeed.speedDial.take(6).forEach { it.albumArtUriString?.takeIf(String::isNotBlank)?.let(this::add) }
-            mixesToDisplay.take(4).forEach { it.seed.artworkUrl?.takeIf(String::isNotBlank)?.let(this::add) }
-        }.distinct().take(12)
-    }
-    LaunchedEffect(cardArtworkUrls) {
-        com.unshoo.pixelmusic.presentation.components.explore.prefetchExploreCardColors(
-            context = context,
-            artworkUrls = cardArtworkUrls,
-        )
-    }
     val speedDialAlbums = remember(albumsForYou) {
         albumsForYou.filter { !it.browseId.isNullOrBlank() }.take(2)
     }
@@ -657,22 +652,38 @@ fun ExploreScreen(
     // A cover that was removed or is blank does not count; Telegram and local playlists
     // usually have none, so their songs are loaded (not just looked up in memory, which is
     // empty until the library has loaded) and the first song with artwork is used.
-    val libraryCards by produceState(
-        initialValue = exploreUiState.libraryPlaylists.map { playlist ->
+    val playlists = exploreUiState.libraryPlaylists
+    val initialCards = remember(playlists) {
+        playlists.map { playlist ->
             val count = playlist.displaySongCount ?: playlist.songIds.size
-            val fastCover = playlist.coverImageUri?.takeIf { it.isNotBlank() && it != "__REMOVED__" }
-            ExploreCardItem(playlist.id, playlist.name, "$count songs", fastCover)
-        },
-        exploreUiState.libraryPlaylists,
-    ) {
+            val cover = playlist.coverImageUri?.takeIf { it.isNotBlank() && it != "__REMOVED__" }
+            ExploreCardItem(playlist.id, playlist.name, "$count songs", cover)
+        }
+    }
+    val libraryCards by produceState(initialCards, playlists) {
+        value = initialCards
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            exploreUiState.libraryPlaylists.map { playlist ->
-                val art = playlist.validCoverUri() ?: runCatching {
-                    playerViewModel.getSongs(playlist.songIds.take(8))
-                        .firstNotNullOfOrNull { song -> song.albumArtUriString?.takeIf { it.isNotBlank() } }
-                }.getOrNull()
-                val count = playlist.displaySongCount ?: playlist.songIds.size
-                ExploreCardItem(playlist.id, playlist.name, "$count songs", art)
+            val covers = playlists.map { it.validCoverUri() }
+            // Batch the first eight candidates per missing cover. The repository chunks
+            // database queries and returns numeric song IDs, including for YouTube.
+            fun dbId(raw: String): String? = raw.toLongOrNull()?.toString()
+                ?: raw.takeIf { it.startsWith("youtube_") }?.let {
+                    com.unshoo.pixelmusic.utils.YouTubeIdUtils.toUnifiedYoutubeSongId(it.removePrefix("youtube_")).toString()
+                }
+            val ids = playlists.indices.asSequence().filter { covers[it] == null }
+                .flatMap { playlists[it].songIds.asSequence().take(8) }
+                .mapNotNull(::dbId).distinct().toList()
+            val artById = if (ids.isEmpty()) emptyMap() else try {
+                playerViewModel.getSongs(ids).associate { it.id to it.albumArtUriString }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyMap()
+            }
+            initialCards.mapIndexed { i, card ->
+                val art = covers[i] ?: playlists[i].songIds.asSequence().take(8)
+                    .firstNotNullOfOrNull { id -> artById[dbId(id)]?.takeIf { it.isNotBlank() } }
+                if (card.artworkUrl == art) card else card.copy(artworkUrl = art)
             }
         }
     }
@@ -683,7 +694,7 @@ fun ExploreScreen(
             section.title.contains("community", ignoreCase = true) && section.items.any { it is PlaylistItem }
         }
     }
-    val ytShelves = remember(otherHomeSections, communitySection, libraryCards) {
+    val ytShelves = remember(otherHomeSections, communitySection, libraryCards.isNotEmpty()) {
         val hasLocalLibrary = libraryCards.isNotEmpty()
         otherHomeSections.filterNot { section ->
             section === communitySection ||
@@ -693,7 +704,12 @@ fun ExploreScreen(
                     ))
         }
     }
-    val communityCards by produceState(initialValue = emptyList<CommunityData>(), communitySection) {
+    val showCommunity = isEffectivelyOnline && !isLocalSelected && selectedCategory.equals("All", ignoreCase = true)
+    val communityCards by produceState(initialValue = emptyList<CommunityData>(), communitySection, showCommunity) {
+        if (!showCommunity) {
+            value = emptyList()
+            return@produceState
+        }
         val playlists = communitySection?.items?.filterIsInstance<PlaylistItem>()?.take(4).orEmpty()
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             kotlinx.coroutines.coroutineScope {
@@ -713,8 +729,13 @@ fun ExploreScreen(
 
     // Enrich "Similar to {artist}" shelves with seed artist radio/shuffle endpoints and related
     // artist profiles ("Fans might also like") when the home shelf only returned playlists/albums.
-    val similarShelves = remember(ytShelves) {
-        ytShelves.filter { HomeShelfClassifier.isSimilarToShelf(it) }
+    val similarShelves = remember(ytShelves, isLocalSelected, selectedCategory, currentSections) {
+        val shelves = when {
+            isLocalSelected -> emptyList()
+            selectedCategory.equals("All", ignoreCase = true) -> ytShelves
+            else -> currentSections
+        }
+        shelves.filter { HomeShelfClassifier.isSimilarToShelf(it) }
     }
     val similarEnrichments by produceState(
         initialValue = emptyMap<String, ExploreViewModel.SimilarShelfEnrichment>(),
@@ -775,7 +796,6 @@ fun ExploreScreen(
         topBar = {
             ExploreTopBar(
                 onSettingsClick = { navController.navigateSafely(Screen.Settings.route) },
-                onCreateClick = { navController.navigateSafely(Screen.SmartMix.route) },
                 isScrolled = isScrolled
             )
         }
@@ -857,9 +877,9 @@ fun ExploreScreen(
                 com.unshoo.pixelmusic.utils.AppReadinessSignal.markInitialFetchFinished()
             }
 
-            // Show full screen loader until network fetch is fully finished on cold start
+            // Refresh in place when returning to a populated feed. Keep lazy item state alive.
             val showExploreLoading = if (isEffectivelyOnline) {
-                (!isInitialFetchFinished || !exploreUiState.isSettled) && exploreUiState.error == null
+                !hasExploreContent && (!isInitialFetchFinished || !exploreUiState.isSettled) && exploreUiState.error == null
             } else {
                 !hasExploreContent && exploreUiState.error == null
             }
@@ -917,7 +937,7 @@ fun ExploreScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(text = "Retry", fontFamily = GoogleSansRounded)
+                            Text(text = stringResource(R.string.ui_label_retry), fontFamily = GoogleSansRounded)
                         }
                     }
                 }
@@ -967,6 +987,7 @@ fun ExploreScreen(
                                     displayMode = quickPicksDisplayMode,
                                     playerViewModel = playerViewModel,
                                     showHeader = false,
+                                    autoAdvanceClassic = false,
                                 )
                             }
                         }
@@ -1397,7 +1418,7 @@ fun ExploreScreen(
                             albumShelf(
                                 "local_library_playlists", strFromYourLibrary,
                                 libraryCards, { navController.navigateToTopLevelSafely(Screen.Library.route) },
-                                { i -> navController.navigateSafely(Screen.PlaylistDetail.createRoute(exploreUiState.libraryPlaylists[i].id)) }
+                                { i -> navController.navigateSafely(Screen.PlaylistDetail.createRoute(libraryCards[i].key)) }
                             )
                         } else if (!selectedCategory.equals("All", ignoreCase = true)) {
                             // Mood / category feed: Quick Picks, then that category's shelves.
@@ -1727,7 +1748,7 @@ fun ExploreScreen(
                                     albumShelf(
                                         "feed_your_library", strFromYourLibrary,
                                         libraryCards, { navController.navigateToTopLevelSafely(Screen.Library.route) },
-                                        { i -> navController.navigateSafely(Screen.PlaylistDetail.createRoute(exploreUiState.libraryPlaylists[i].id)) }
+                                        { i -> navController.navigateSafely(Screen.PlaylistDetail.createRoute(libraryCards[i].key)) }
                                     )
                                 }
                             }
@@ -1735,7 +1756,7 @@ fun ExploreScreen(
                                 albumShelf(
                                     "feed_your_library", strFromYourLibrary,
                                     libraryCards, { navController.navigateToTopLevelSafely(Screen.Library.route) },
-                                    { i -> navController.navigateSafely(Screen.PlaylistDetail.createRoute(exploreUiState.libraryPlaylists[i].id)) }
+                                    { i -> navController.navigateSafely(Screen.PlaylistDetail.createRoute(libraryCards[i].key)) }
                                 )
                             }
 
@@ -1878,14 +1899,14 @@ fun ExploreScreen(
             },
             title = {
                 Text(
-                    text = "Not Interested",
+                    text = stringResource(R.string.ui_label_not_interested),
                     fontFamily = GoogleSansRounded,
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
                 Text(
-                    text = "Permanently hide \"${rel.title}\" by ${ytCard(rel).subtitle} from your new releases?",
+                    text = stringResource(R.string.ui_label_dynamic_permanently_hide_1_s_by_2_s_from_your_new_releases, rel.title, ytCard(rel).subtitle),
                     fontFamily = GoogleSansRounded
                 )
             },
@@ -1902,12 +1923,12 @@ fun ExploreScreen(
                         contentColor = MaterialTheme.colorScheme.onError
                     )
                 ) {
-                    Text("Block", fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.ui_label_block), fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { releaseToBlock = null }) {
-                    Text("Cancel")
+                    Text(stringResource(R.string.ui_label_cancel))
                 }
             }
         )
@@ -2039,7 +2060,6 @@ private sealed interface SpeedDialEntry {
 @Composable
 fun ExploreTopBar(
     onSettingsClick: () -> Unit,
-    onCreateClick: () -> Unit,
     isScrolled: Boolean = false,
 ) {
     val targetTintedColor = if (isScrolled) {
@@ -2086,18 +2106,6 @@ fun ExploreTopBar(
                 )
             },
             actions = {
-                FilledIconButton(
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                    ),
-                    onClick = onCreateClick
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = "Smart Mix Studio"
-                    )
-                }
                 FilledIconButton(
                     modifier = Modifier.padding(end = 14.dp),
                     colors = IconButtonDefaults.filledIconButtonColors(

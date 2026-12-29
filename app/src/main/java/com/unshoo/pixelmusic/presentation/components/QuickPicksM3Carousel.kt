@@ -28,6 +28,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.carousel.CarouselDefaults
 import androidx.compose.material3.carousel.CarouselItemScope
 import androidx.compose.material3.carousel.HorizontalCenteredHeroCarousel
 import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
@@ -101,6 +102,7 @@ fun QuickPicksM3Carousel(
                     state = state,
                     preferredItemWidth = framedWidth,
                     itemSpacing = QuickPicksM3ItemSpacing,
+                    flingBehavior = CarouselDefaults.noSnapFlingBehavior(),
                     contentPadding = contentPadding,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -121,6 +123,7 @@ fun QuickPicksM3Carousel(
                 minSmallItemWidth = 56.dp,
                 maxSmallItemWidth = 72.dp,
                 itemSpacing = QuickPicksM3ItemSpacing,
+                flingBehavior = CarouselDefaults.noSnapFlingBehavior(),
                 contentPadding = contentPadding,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -215,9 +218,9 @@ private fun CarouselItemScope.QuickPicksFramedItem(
                     Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.cd_player_more_options), modifier = Modifier.size(20.dp))
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(text = { Text("Play next") }, onClick = { menuOpen = false; onPlayNext(song) })
-                    DropdownMenuItem(text = { Text("Add to queue") }, onClick = { menuOpen = false; onAddToQueue(song) })
-                    DropdownMenuItem(text = { Text("Download") }, onClick = { menuOpen = false; onDownload(song) })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.ui_label_play_next)) }, onClick = { menuOpen = false; onPlayNext(song) })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.ui_label_add_to_queue)) }, onClick = { menuOpen = false; onAddToQueue(song) })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.ui_label_download)) }, onClick = { menuOpen = false; onDownload(song) })
                 }
             }
         }
@@ -342,9 +345,9 @@ private fun CarouselItemScope.QuickPicksM3Item(
             )
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            DropdownMenuItem(text = { Text("Play next") }, onClick = { menuOpen = false; onPlayNext(song) })
-            DropdownMenuItem(text = { Text("Add to queue") }, onClick = { menuOpen = false; onAddToQueue(song) })
-            DropdownMenuItem(text = { Text("Download") }, onClick = { menuOpen = false; onDownload(song) })
+            DropdownMenuItem(text = { Text(stringResource(R.string.ui_label_play_next)) }, onClick = { menuOpen = false; onPlayNext(song) })
+            DropdownMenuItem(text = { Text(stringResource(R.string.ui_label_add_to_queue)) }, onClick = { menuOpen = false; onAddToQueue(song) })
+            DropdownMenuItem(text = { Text(stringResource(R.string.ui_label_download)) }, onClick = { menuOpen = false; onDownload(song) })
         }
     }
 }

@@ -66,6 +66,12 @@ class PixelMusicApplication : Application(), ImageLoaderFactory, Configuration.P
     lateinit var userPreferencesRepository: dagger.Lazy<UserPreferencesRepository>
 
     @Inject
+    lateinit var playlistPreferences: dagger.Lazy<com.unshoo.pixelmusic.data.preferences.PlaylistPreferencesRepository>
+
+    @Inject
+    lateinit var playbackStats: dagger.Lazy<com.unshoo.pixelmusic.data.stats.PlaybackStatsRepository>
+
+    @Inject
     lateinit var advancedPerformanceDiagnosticsController: dagger.Lazy<com.unshoo.pixelmusic.data.diagnostics.AdvancedPerformanceDiagnosticsController>
 
     // BUGFIX (slow first playback): ExoCache.cache is a `by lazy` SimpleCache. SimpleCache's
@@ -159,8 +165,26 @@ class PixelMusicApplication : Application(), ImageLoaderFactory, Configuration.P
         super.attachBaseContext(AppLocaleManager.wrapContext(base))
     }
 
+    @Inject lateinit var spotifyPreferences: com.unshoo.pixelmusic.data.spotify.SpotifyPreferences
+
     override fun onCreate() {
         super.onCreate()
+        startupScope.launch {
+            // Cancel any leftover SpotifyLibraryWorker jobs from earlier builds (on-demand sync only now).
+            runCatching {
+                val wm = androidx.work.WorkManager.getInstance(this@PixelMusicApplication)
+                wm.cancelUniqueWork("spotify-library-daily")
+                wm.cancelUniqueWork("spotify-library-sync")
+                getSharedPreferences("spotify-library-sync", Context.MODE_PRIVATE).edit().clear().apply()
+                java.io.File(cacheDir, "spotify_sync_cache").deleteRecursively()
+            }
+        }
+        // The player needs both singletons in onStart. Open their preference
+        // files and decode archived playlists while the activity is starting.
+        startupScope.launch {
+            playlistPreferences.get()
+            playbackStats.get()
+        }
         com.unshoo.pixelmusic.data.addons.MonochromeSessions.initialize(this)
         // Background index of every downloaded song (app folder + custom download folder).
         com.unshoo.pixelmusic.utils.OfflineAudioResolver.init(this)
@@ -216,9 +240,9 @@ class PixelMusicApplication : Application(), ImageLoaderFactory, Configuration.P
                 com.unshoo.pixelmusic.data.remote.youtube.YouTubePremiumStatus.hydrate(key, parsed, checkedAt)
             }
             ytDatastore.youtubeSession.distinctUntilChanged()
-                .collect { (cookie, dataSyncId) ->
+                .collect { stored ->
                     val previous = YouTube.currentPlaybackAuthState()
-                    val session = previous.copy(cookie = cookie, dataSyncId = dataSyncId).normalized()
+                    val session = stored.copy(webClientPoTokenEnabled = previous.webClientPoTokenEnabled)
                     if (!previous.sameAccountAs(session)) {
                         if (!session.hasLoginCookie) {
                             com.unshoo.pixelmusic.data.remote.youtube.YouTubePremiumStatus.clear()

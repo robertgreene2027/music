@@ -13,11 +13,10 @@ import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +29,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -51,7 +51,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.pager.PagerState
+import com.unshoo.pixelmusic.ui.theme.LocalPerformanceModeEnabled
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -86,7 +86,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -94,7 +93,6 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -291,12 +289,6 @@ private const val FOLDER_NAVIGATION_FORWARD = 1
 private const val FOLDER_NAVIGATION_BACKWARD = -1
 private const val PULL_REFRESH_MIN_VISIBLE_MS = 900L
 private const val INLINE_SYNC_MIN_VISIBLE_MS = 600L
-private val LibraryTabScrollSpec = tween<Float>(
-    durationMillis = 220,
-    easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
-)
-
-
 private data class LibraryScreenPlayerProjection(
     val currentFolder: MusicFolder? = null,
     val folderSourceRootPath: String = "",
@@ -410,31 +402,23 @@ fun LibraryScreen(
             )
         }
     }
-    var tappedTabIndex by remember { mutableStateOf<Int?>(null) }
-    val displayTabIndex = tappedTabIndex ?: currentTabIndex
+    val reducedMotion = LocalPerformanceModeEnabled.current
+    var tapTargetIndex by remember(tabTitles, isCompactNavigation) { mutableStateOf<Int?>(null) }
     val selectLibraryTab: (Int) -> Unit = remember(scope, pagerState, tabTitles, isCompactNavigation) {
         { index ->
-            tappedTabIndex = index
             scope.launch {
+                val target = targetPageForTabIndex(
+                    currentPage = pagerState.currentPage,
+                    targetTabIndex = index,
+                    tabCount = tabTitles.size,
+                    compactMode = isCompactNavigation
+                )
+                tapTargetIndex = index
                 try {
-                    val targetPage = targetPageForTabIndex(
-                        currentPage = pagerState.currentPage,
-                        targetTabIndex = index,
-                        tabCount = tabTitles.size,
-                        compactMode = isCompactNavigation
-                    )
-                    if (pagerState.currentPage != targetPage) {
-                        // Let the tap ripple start drawing before the pager composes the target tab.
-                        withFrameNanos { }
-                        pagerState.animateScrollToPage(
-                            page = targetPage,
-                            animationSpec = LibraryTabScrollSpec
-                        )
-                    }
+                    // Jump the tab selection straight to the target; intermediate pages passed by the pager stay calm.
+                    pagerState.animateScrollToPage(target)
                 } finally {
-                    if (tappedTabIndex == index) {
-                        tappedTabIndex = null
-                    }
+                    if (tapTargetIndex == index) tapTargetIndex = null
                 }
             }
         }
@@ -745,10 +729,12 @@ fun LibraryScreen(
             playerViewModel.clearAiPlaylistError()
         }
     }
-    LaunchedEffect(currentTabIndex, tabTitles) {
-        displayedTab = tabTitles.getOrNull(currentTabIndex)
+    // Persist and load only the destination, never intermediate tabs during a fling.
+    val settledTabIndex = resolveTabIndex(pagerState.settledPage, tabTitles.size, isCompactNavigation)
+    LaunchedEffect(settledTabIndex, tabTitles) {
+        displayedTab = tabTitles.getOrNull(settledTabIndex)
         Trace.beginSection("LibraryScreen.PageChangeTabLoad")
-        playerViewModel.onLibraryTabSelected(currentTabIndex)
+        playerViewModel.onLibraryTabSelected(settledTabIndex)
         Trace.endSection()
 
         // Clear selection when switching tabs
@@ -760,12 +746,6 @@ fun LibraryScreen(
         showAlbumMultiSelectionSheet = false
     }
 
-    val fabState by remember { derivedStateOf { currentTabIndex } } // UI sin cambios
-    val transition = updateTransition(
-        targetState = fabState,
-        label = "Action Button Icon Transition"
-    ) // UI sin cambios
-
     val systemNavBarInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val navBarCompactMode by playerViewModel.navBarCompactMode.collectAsStateWithLifecycle()
     val navBarStyle by playerViewModel.navBarStyle.collectAsStateWithLifecycle()
@@ -775,18 +755,6 @@ fun LibraryScreen(
     val bottomGradientHeight = resolveMainScreenBottomGradientHeight(navBarCompactMode, navBarHeightOffset)
 
     val dm = LocalPixelMusicDarkTheme.current
-
-    val iconRotation by transition.animateFloat(
-        label = "Action Button Icon Rotation",
-        transitionSpec = {
-            tween(durationMillis = 300, easing = FastOutSlowInEasing)
-        }
-    ) { page ->
-        when (tabTitles.getOrNull(page)?.toLibraryTabIdOrNull()) {
-            LibraryTabId.PLAYLISTS -> 0f // Playlist icon (PlaylistAdd) usually doesn't rotate
-            else -> 360f // Shuffle icon animates
-        }
-    }
 
     val gradientColorsDark = listOf(
         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
@@ -836,21 +804,22 @@ fun LibraryScreen(
     // list keeps most of the ~360dp window height.
     val isLandscapeHeader = com.unshoo.pixelmusic.presentation.components.LocalAppWindowLayout.current.isLandscape
     val libraryTabRow: @Composable (Modifier) -> Unit = { tabRowModifier ->
-                val showTabIndicator = false
+                val dragging by pagerState.interactionSource.collectIsDraggedAsState()
+                LaunchedEffect(dragging) {
+                    if (dragging) tapTargetIndex = null
+                }
+                val highlighted = libraryHighlightIndex(
+                    current = currentTabIndex,
+                    target = resolveTabIndex(pagerState.targetPage, tabCount, isCompactNavigation),
+                    dragging = dragging,
+                    tapTarget = tapTargetIndex,
+                ).coerceIn(0, tabCount - 1)
                 PrimaryScrollableTabRow(
                     modifier = tabRowModifier,
-                    selectedTabIndex = displayTabIndex,
+                    selectedTabIndex = highlighted,
                     containerColor = Color.Transparent,
                     edgePadding = 12.dp,
-                    indicator = {
-                        if (showTabIndicator) {
-                            TabRowDefaults.PrimaryIndicator(
-                                modifier = Modifier.tabIndicatorOffset(selectedTabIndex = displayTabIndex),
-                                height = 3.dp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    },
+                    indicator = {},
                     divider = {}
                 ) {
                     tabTitles.forEachIndexed { index, rawId ->
@@ -858,23 +827,17 @@ fun LibraryScreen(
                         val onTabSelected = remember(index, selectLibraryTab) {
                             { selectLibraryTab(index) }
                         }
-                        TabAnimation(
-                            index = index,
-                            title = tabId.storageKey,
-                            selectedIndex = displayTabIndex,
-                            onClick = onTabSelected
-                        ) {
-                            Text(
-                                text = stringResource(tabId.titleRes),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (displayTabIndex == index) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
+                        LibraryTabPill(
+                            selected = index == highlighted,
+                            label = stringResource(tabId.titleRes),
+                            reducedMotion = reducedMotion,
+                            onClick = onTabSelected,
+                        )
                     }
                     TabAnimation(
                         index = -1,
                         title = stringResource(R.string.presentation_batch_d_edit_library_tabs_cd),
-                        selectedIndex = displayTabIndex,
+                        selectedIndex = currentTabIndex,
                         onClick = { showReorderTabsSheet = true }
                     ) {
                         Icon(
@@ -1000,7 +963,7 @@ fun LibraryScreen(
                     if (!isLandscapeHeader) libraryTabRow(Modifier)
                 } else {
                     CompactLibraryPagerIndicator(
-                        currentIndex = displayTabIndex,
+                        currentIndex = currentTabIndex,
                         pageCount = tabTitles.size,
                         modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)
                     )
@@ -1044,9 +1007,6 @@ fun LibraryScreen(
                     shape = librarySheetShape
                 ) {
                     Column(Modifier.fillMaxSize()) {
-                        LaunchedEffect(currentTabId) {
-                            playerViewModel.setCurrentLibraryTabId(currentTabId)
-                        }
                         val sanitizedSortOptions = remember(currentTabId) {
                             when (currentTabId) {
                                 LibraryTabId.SONGS -> SortOption.SONGS
@@ -1060,13 +1020,47 @@ fun LibraryScreen(
                         }
 
                         val playlistUiState by playlistViewModel.uiState.collectAsStateWithLifecycle()
+                        var playlistSource by rememberSaveable { mutableStateOf("ALL") }
+                        var likedSource by rememberSaveable { mutableStateOf("ALL") }
+                        val spotifyLikes = if (currentTab == LibraryTabId.LIKED &&
+                            (likedSource == "ALL" || likedSource == "SPOTIFY")
+                        ) {
+                            playlistUiState.playlists.firstOrNull { it.id == "spotify_liked_songs" }?.songIds.orEmpty()
+                        } else emptyList()
+                        val likedSort = playerUiState.currentFavoriteSortOption
+                        val likedQueueTitle = when (likedSource) {
+                            "SPOTIFY" -> "Spotify Liked Songs"
+                            "LOCAL" -> "Local Liked Songs"
+                            "YOUTUBE" -> "YouTube Liked Songs"
+                            "TELEGRAM" -> "Telegram Liked Songs"
+                            else -> "Liked Songs"
+                        }
+                        val likedSongs = if (currentTab == LibraryTabId.LIKED) {
+                            androidx.compose.runtime.key(likedSource) {
+                                val sourceFlow = remember(likedSource, likedSort, spotifyLikes) {
+                                    libraryViewModel.sourceFavorites(likedSource, likedSort, spotifyLikes)
+                                }
+                                sourceFlow.collectAsStateWithLifecycle(initialValue = emptyList()).value
+                            }
+                        } else emptyList()
                         val visiblePlaylists = remember(
+                            playlistSource,
                             playlistUiState.playlists,
                             playlistUiState.showTelegramCloudPlaylists,
                             playlistUiState.telegramTopicDisplayMode
                         ) {
                             val mode = playlistUiState.telegramTopicDisplayMode
-                            val allPlaylists = playlistUiState.playlists
+                            val allPlaylists = playlistUiState.playlists.filterNot {
+                                it.id == "spotify_liked_songs" ||
+                                    (it.source == "YOUTUBE" && it.id.removePrefix("VL") in setOf("LM", "liked_songs"))
+                            }.filter { playlist ->
+                                when (playlistSource) {
+                                    "ALL" -> true
+                                    "TELEGRAM" -> playlist.source == "TELEGRAM" || playlist.source == "TELEGRAM_TOPIC"
+                                    "YOUTUBE" -> playlist.source == "YOUTUBE" || playlist.source == "YOUTUBE_MUSIC"
+                                    else -> playlist.source == playlistSource
+                                }
+                            }
 
                             // When Telegram cloud is hidden, remove all Telegram playlists
                             if (!playlistUiState.showTelegramCloudPlaylists) {
@@ -1239,11 +1233,7 @@ fun LibraryScreen(
                                         onSelectAll = {
                                             when (tabTitles.getOrNull(currentTabIndex)?.toLibraryTabIdOrNull()) {
                                                 LibraryTabId.LIKED -> {
-                                                    scope.launch {
-                                                        val songsToSelect =
-                                                            playerViewModel.getFavoriteSongsForCurrentSelection()
-                                                        multiSelectionState.selectAll(songsToSelect)
-                                                    }
+                                                    multiSelectionState.selectAll(likedSongs)
                                                 }
                                                 LibraryTabId.FOLDERS -> {
                                                     val songsToSelect =
@@ -1272,13 +1262,14 @@ fun LibraryScreen(
                                     onMainActionClick = {
                                         when (tabTitles.getOrNull(currentTabIndex)?.toLibraryTabIdOrNull()) {
                                             LibraryTabId.PLAYLISTS -> showPlaylistCreationTypeDialog = true
-                                            LibraryTabId.LIKED -> playerViewModel.shuffleFavoriteSongs()
+                                            LibraryTabId.LIKED -> if (likedSongs.isNotEmpty()) {
+                                                playerViewModel.playSongsShuffled(likedSongs, likedQueueTitle)
+                                            }
                                             LibraryTabId.ALBUMS -> playerViewModel.shuffleRandomAlbum()
                                             LibraryTabId.ARTISTS -> playerViewModel.shuffleRandomArtist()
                                             else -> playerViewModel.shuffleAllSongs()
                                         }
                                     },
-                                    iconRotation = iconRotation,
                                     showSortButton = sanitizedSortOptions.isNotEmpty(),
                                     showLocateButton = showLocateButton,
                                     onSortClick = { playerViewModel.showSortingSheet() },
@@ -1294,10 +1285,23 @@ fun LibraryScreen(
                                     onFolderClick = { playerViewModel.navigateToFolder(it) },
                                     onNavigateBack = { playerViewModel.navigateBackFolder() },
                                     isShuffleEnabled = isShuffleEnabled,
-                                    showStorageFilterButton = currentTab == LibraryTabId.SONGS ||
+                                    librarySource = when (currentTab) {
+                                        LibraryTabId.PLAYLISTS -> playlistSource
+                                        LibraryTabId.LIKED -> likedSource
+                                        else -> null
+                                    },
+                                    onSourceSelected = { source ->
+                                        if (currentTab == LibraryTabId.PLAYLISTS) playlistSource = source
+                                        else {
+                                            likedSource = source
+                                            if (source == "SPOTIFY") playlistViewModel.prioritizeSpotify("liked_songs")
+                                        }
+                                    },
+                                    showStorageFilterButton = currentTab == LibraryTabId.PLAYLISTS ||
+                                            currentTab == LibraryTabId.LIKED ||
+                                            currentTab == LibraryTabId.SONGS ||
                                             currentTab == LibraryTabId.ALBUMS ||
                                             currentTab == LibraryTabId.ARTISTS ||
-                                            currentTab == LibraryTabId.LIKED ||
                                             (ENABLE_FOLDERS_STORAGE_FILTER && currentTab == LibraryTabId.FOLDERS),
                                     currentStorageFilter = playerUiState.currentStorageFilter,
                                     onStorageFilterClick = { playerViewModel.toggleStorageFilter() }
@@ -1528,7 +1532,8 @@ fun LibraryScreen(
                                     .fillMaxSize()
                                     .padding(top = 8.dp),
                                 pageSpacing = 0.dp,
-                                beyondViewportPageCount = 0, // Compose only the visible tab
+                                // Warm the adjacent grids once, instead of building them during a swipe.
+                                beyondViewportPageCount = if (reducedMotion || tabCount < 3) 0 else 1,
                                 key = { it }
                             ) { page ->
                                 val tabIndex = resolveTabIndex(
@@ -1581,6 +1586,7 @@ fun LibraryScreen(
                                         }
                                         LibraryAlbumsTab(
                                             albums = albumsLazyPagingItems,
+                                            isActivePage = pagerState.settledPage == page,
                                             recommendedAlbums = recommendedAlbums,
                                             isLoading = isLoading,
                                             playerViewModel = playerViewModel,
@@ -1626,53 +1632,65 @@ fun LibraryScreen(
                                     }
 
                                     LibraryTabId.PLAYLISTS -> {
-                                        LibraryPlaylistsTab(
-                                            playlistUiState = playlistUiState,
-                                            filteredPlaylists = visiblePlaylists,
-                                            navController = navController,
-                                            playerViewModel = playerViewModel,
-                                            bottomBarHeight = bottomBarHeightDp,
-                                            isRefreshing = isRefreshing,
-                                            onRefresh = onRefresh,
-                                            // Playlist multi-selection
-                                            isSelectionMode = isPlaylistSelectionMode,
-                                            selectedPlaylistIds = selectedPlaylistIds,
-                                            onPlaylistLongPress = onPlaylistLongPress,
-                                            onPlaylistSelectionToggle = onPlaylistSelectionToggle,
-                                            onPlaylistOptionsClick = { showPlaylistMultiSelectionSheet = true }
-                                        )
+                                        Column(Modifier.fillMaxSize()) {
+                                            LibraryPlaylistsTab(
+                                                playlistUiState = playlistUiState,
+                                                filteredPlaylists = visiblePlaylists,
+                                                navController = navController,
+                                                playerViewModel = playerViewModel,
+                                                bottomBarHeight = bottomBarHeightDp,
+                                                isRefreshing = isRefreshing,
+                                                onRefresh = onRefresh,
+                                                // Playlist multi-selection
+                                                isSelectionMode = isPlaylistSelectionMode,
+                                                selectedPlaylistIds = selectedPlaylistIds,
+                                                onPlaylistLongPress = onPlaylistLongPress,
+                                                onPlaylistSelectionToggle = onPlaylistSelectionToggle,
+                                                onPlaylistOptionsClick = { showPlaylistMultiSelectionSheet = true }
+                                            )
+                                        }
                                     }
 
                                     LibraryTabId.LIKED -> {
-                                        val favoritePagingItems = libraryViewModel.favoritesPagingFlow.collectAsLazyPagingItems()
-                                        LibraryFavoritesTab(
-                                            favoriteSongs = favoritePagingItems,
-                                            isLoading = isLibraryLoading || (playerUiState.isLoadingLibraryCategories && favoritePagingItems.itemCount == 0),
-                                            playerViewModel = playerViewModel,
-                                            bottomBarHeight = bottomBarHeightDp,
-                                            onMoreOptionsClick = stableOnMoreOptionsClick,
-                                            isRefreshing = isRefreshing,
-                                            onRefresh = {
-                                                onRefresh()
-                                                favoritePagingItems.refresh()
-                                            },
-                                            isSelectionMode = isSelectionMode,
-                                            selectedSongIds = selectedSongIds,
-                                            onSongLongPress = onSongLongPress,
-                                            onSongSelectionToggle = onSongSelectionToggle,
-                                            getSelectionIndex = playerViewModel.multiSelectionStateHolder::getSelectionIndex,
-                                            sortOption = playerUiState.currentFavoriteSortOption,
-                                            onLocateCurrentSongVisibilityChanged = { likedShowLocateButton = it },
-                                            onRegisterLocateCurrentSongAction = { likedLocateAction = it },
-                                            storageFilter = if (playerUiState.hideLocalMedia) StorageFilter.ONLINE else playerUiState.currentStorageFilter,
-                                            hasCurrentSong = hasCurrentSong
-                                        )
+                                        Column(Modifier.fillMaxSize()) {
+                                            val favoritePagingItems = remember(likedSongs) {
+                                                kotlinx.coroutines.flow.flowOf(androidx.paging.PagingData.from(likedSongs))
+                                            }.collectAsLazyPagingItems()
+                                            LibraryFavoritesTab(
+                                                favoriteSongs = favoritePagingItems,
+                                                onPlaySong = { playerViewModel.playSongs(likedSongs, it, likedQueueTitle) },
+                                                isLoading = isLibraryLoading || (playerUiState.isLoadingLibraryCategories && favoritePagingItems.itemCount == 0),
+                                                playerViewModel = playerViewModel,
+                                                bottomBarHeight = bottomBarHeightDp,
+                                                onMoreOptionsClick = stableOnMoreOptionsClick,
+                                                isRefreshing = isRefreshing,
+                                                onRefresh = {
+                                                    onRefresh()
+                                                    favoritePagingItems.refresh()
+                                                },
+                                                isSelectionMode = isSelectionMode,
+                                                selectedSongIds = selectedSongIds,
+                                                onSongLongPress = onSongLongPress,
+                                                onSongSelectionToggle = onSongSelectionToggle,
+                                                getSelectionIndex = playerViewModel.multiSelectionStateHolder::getSelectionIndex,
+                                                sortOption = playerUiState.currentFavoriteSortOption,
+                                                onLocateCurrentSongVisibilityChanged = { likedShowLocateButton = it },
+                                                onRegisterLocateCurrentSongAction = { likedLocateAction = it },
+                                                storageFilter = when (likedSource) {
+                                                    "LOCAL" -> StorageFilter.LOCAL
+                                                    "TELEGRAM" -> StorageFilter.TELEGRAM
+                                                    "YOUTUBE" -> StorageFilter.YOUTUBE
+                                                    else -> StorageFilter.ALL
+                                                },
+                                                hasCurrentSong = hasCurrentSong
+                                            )
+                                        }
                                     }
 
                                     LibraryTabId.CACHED, LibraryTabId.DOWNLOADS -> {
                                         LibraryOfflineSongsTab(
                                             tab = pageTab,
-                                            isSelected = pagerState.currentPage == page,
+                                            isSelected = pagerState.settledPage == page,
                                             libraryViewModel = libraryViewModel,
                                             playerViewModel = playerViewModel,
                                             bottomBarHeight = bottomBarHeightDp,
@@ -2041,13 +2059,13 @@ fun LibraryScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PushPin,
-                            contentDescription = if (isPinned) "Unpin" else "Pin",
+                            contentDescription = if (isPinned) stringResource(R.string.ui_state_unpin) else stringResource(R.string.ui_state_pin),
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
                     Spacer(modifier = Modifier.width(14.dp))
                     Text(
-                        text = if (isPinned) "Unpin Playlist" else "Pin Playlist",
+                        text = if (isPinned) stringResource(R.string.ui_state_unpin_playlist) else stringResource(R.string.ui_state_pin_playlist),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -2219,7 +2237,7 @@ fun LibraryScreen(
                     playlistsToDelete = emptyList()
                 }) { Text(stringResource(R.string.delete_action)) }
             },
-            dismissButton = { TextButton(onClick = { playlistsToDelete = emptyList() }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { playlistsToDelete = emptyList() }) { Text(stringResource(R.string.ui_label_cancel)) } }
         )
     }
 
@@ -2260,7 +2278,7 @@ fun LibraryScreen(
     if (showTabSwitcherSheet) {
         LibraryTabSwitcherSheet(
             tabs = tabTitles,
-            currentIndex = displayTabIndex,
+            currentIndex = currentTabIndex,
             onTabSelected = { index ->
                 selectLibraryTab(index)
                 showTabSwitcherSheet = false
@@ -4451,7 +4469,7 @@ private fun ImportPlaylistFileDialog(
             },
             title = {
                 Text(
-                    text = if (effectiveIsCsv) "Import CSV Playlist" else "Import M3U Playlist",
+                    text = if (effectiveIsCsv) stringResource(R.string.ui_state_import_csv_playlist) else stringResource(R.string.ui_state_import_m3u_playlist),
                     fontFamily = GoogleSansRounded,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                 )
@@ -4463,7 +4481,7 @@ private fun ImportPlaylistFileDialog(
                 ) {
                     if (isImporting) {
                         Text(
-                            text = "Importing tracks: ${importProgress.currentTrackIndex}/${importProgress.totalTracks}",
+                            text = stringResource(R.string.ui_label_dynamic_importing_tracks_1_s_2_s, importProgress.currentTrackIndex, importProgress.totalTracks),
                             style = MaterialTheme.typography.bodyMedium
                         )
                         if (importProgress.currentTrackName.isNotBlank()) {
@@ -4481,7 +4499,7 @@ private fun ImportPlaylistFileDialog(
                         )
                     } else {
                         Text(
-                            text = "Confirm playlist name:",
+                            text = stringResource(R.string.ui_label_confirm_playlist_name),
                             style = MaterialTheme.typography.bodyMedium
                         )
                         OutlinedTextField(
@@ -4514,7 +4532,7 @@ private fun ImportPlaylistFileDialog(
                                 resolvedSongIds = songIds
 
                                 if (songIds.isEmpty()) {
-                                    android.widget.Toast.makeText(context, "No playable songs found to import", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(context, context.getString(R.string.ui_message_no_playable_songs_found_to_import), android.widget.Toast.LENGTH_SHORT).show()
                                     resetState()
                                     onDismiss()
                                     return@launch
@@ -4527,13 +4545,13 @@ private fun ImportPlaylistFileDialog(
                                     showDuplicateDialog = true
                                 } else {
                                     playlistViewModel.playlistPreferencesRepository.createPlaylist(playlistNameInput, songIds)
-                                    android.widget.Toast.makeText(context, "Playlist imported successfully", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(context, context.getString(R.string.ui_message_playlist_imported_successfully), android.widget.Toast.LENGTH_SHORT).show()
                                     resetState()
                                     onDismiss()
                                 }
                             } catch (e: Exception) {
                                 e.printStackTrace()
-                                android.widget.Toast.makeText(context, "Import failed: ${e.localizedMessage}", android.widget.Toast.LENGTH_SHORT).show()
+                                android.widget.Toast.makeText(context, context.getString(R.string.ui_message_import_failed_1_s, e.localizedMessage), android.widget.Toast.LENGTH_SHORT).show()
                                 resetState()
                                 onDismiss()
                             } finally {
@@ -4605,18 +4623,18 @@ private fun ImportPlaylistFileDialog(
                                     val newSongIds = songIds.filterNot { it in existingSongIds }
 
                                     if (newSongIds.isEmpty()) {
-                                        android.widget.Toast.makeText(context, "Playlist is already up to date", android.widget.Toast.LENGTH_SHORT).show()
+                                        android.widget.Toast.makeText(context, context.getString(R.string.ui_message_playlist_is_already_up_to_date), android.widget.Toast.LENGTH_SHORT).show()
                                     } else {
                                         val mergedSongIds = existingPlaylist!!.songIds + newSongIds
                                         playlistViewModel.playlistPreferencesRepository.updatePlaylist(
                                             existingPlaylist!!.copy(songIds = mergedSongIds)
                                         )
-                                        android.widget.Toast.makeText(context, "Playlist updated with ${newSongIds.size} new songs", android.widget.Toast.LENGTH_SHORT).show()
+                                        android.widget.Toast.makeText(context, context.getString(R.string.ui_message_playlist_updated_with_1_s_new_songs, newSongIds.size), android.widget.Toast.LENGTH_SHORT).show()
                                     }
                                     resetState()
                                     onDismiss()
                                 } catch (e: Exception) {
-                                    android.widget.Toast.makeText(context, "Failed to update playlist: ${e.localizedMessage}", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(context, context.getString(R.string.ui_message_failed_to_update_playlist_1_s, e.localizedMessage), android.widget.Toast.LENGTH_SHORT).show()
                                     resetState()
                                     onDismiss()
                                 }
@@ -4635,11 +4653,11 @@ private fun ImportPlaylistFileDialog(
                                 try {
                                     val songIds = resolvedSongIds ?: emptyList()
                                     playlistViewModel.playlistPreferencesRepository.createPlaylist(playlistNameInput, songIds)
-                                    android.widget.Toast.makeText(context, "Playlist imported as a new copy", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(context, context.getString(R.string.ui_message_playlist_imported_as_a_new_copy), android.widget.Toast.LENGTH_SHORT).show()
                                     resetState()
                                     onDismiss()
                                 } catch (e: Exception) {
-                                    android.widget.Toast.makeText(context, "Failed to import playlist: ${e.localizedMessage}", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(context, context.getString(R.string.ui_message_failed_to_import_playlist_1_s, e.localizedMessage), android.widget.Toast.LENGTH_SHORT).show()
                                     resetState()
                                     onDismiss()
                                 }

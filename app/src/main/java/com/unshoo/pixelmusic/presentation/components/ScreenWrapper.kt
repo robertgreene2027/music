@@ -18,6 +18,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import com.unshoo.pixelmusic.presentation.navigation.Screen
 import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -158,8 +162,24 @@ fun ScreenWrapper(
                     .fillMaxWidth()
             else -> Modifier.fillMaxSize()
         }
-        Box(modifier = contentModifier) {
-            content()
+        val density = LocalDensity.current.density
+        val motion = remember(myRoute, density) {
+            when (myRoute) {
+                Screen.Home.route, Screen.Explore.route, Screen.QuickPicksAll.route, Screen.Library.route -> FeedArtworkMotion(density)
+                else -> null
+            }
+        }
+        Box(modifier = if (motion == null) contentModifier else contentModifier.nestedScroll(motion)) {
+            val tint = when (myRoute) {
+                Screen.Home.route, Screen.Explore.route, Screen.QuickPicksAll.route -> {
+                    val home = myRoute != Screen.Explore.route
+                    if (LocalFeedColors.current?.enabled(home) == true &&
+                        !com.unshoo.pixelmusic.ui.theme.LocalPerformanceModeEnabled.current
+                    ) FeedTint.Blend else FeedTint.Disabled
+                }
+                else -> FeedTint.Default
+            }
+            CompositionLocalProvider(LocalFeedArtworkMotion provides motion, LocalFeedTint provides tint, content = content)
         }
 
         // Dim Layer Overlay

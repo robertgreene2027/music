@@ -76,12 +76,13 @@ internal const val SEAMLESS_SWAP_ALIGNED_FADE_MS = 120L
 internal const val SEAMLESS_SWAP_UNALIGNED_FADE_MS = 48L
 
 /**
- * Linear crossfade gains for two renditions of the same song.
+ * Complementary crossfade gains for two renditions of the same song.
  * Unlike equal-power (cos/sin), which sums to +3 dB when aligned audio is phase-coherent,
  * linear gains sum to 1.0 (0 dB) so the switch produces no audible loudness swell.
  */
 internal fun sourceSwapFadeGains(progress: Float, restVolume: Float): Pair<Float, Float> {
-    val p = progress.coerceIn(0f, 1f)
+    val x = progress.coerceIn(0f, 1f)
+    val p = x * x * (3f - 2f * x)  // Ease both endpoints while keeping total gain constant.
     val rest = restVolume.coerceIn(0f, 1f)
     return (rest * (1f - p)).coerceIn(0f, 1f) to (rest * p).coerceIn(0f, 1f)
 }
@@ -102,4 +103,79 @@ internal fun shouldAbortAutoSwapForDurationMismatch(
 ): Boolean {
     if (outgoingDurationMs <= 0L || incomingDurationMs <= 0L) return false
     return kotlin.math.abs(outgoingDurationMs - incomingDurationMs) > maxDiffMs
+}
+
+// A READY callback can precede actual audio playout. Require two stable clock samples.
+internal fun sourceClocksAligned(previousMs: Long, currentMs: Long): Boolean =
+    previousMs in -6L..6L && currentMs in -6L..6L &&
+        kotlin.math.abs(currentMs - previousMs) <= 6L
+
+internal const val SEAMLESS_SWAP_SLEW_WINDOW_MS = 120L
+internal const val SEAMLESS_SWAP_MAX_SLEW_START_MS = 450L
+internal const val SEAMLESS_SWAP_MAX_LEAD_MS = 1_500L
+internal const val SEAMLESS_SWAP_AUTO_PREROLL_MS = 5_500L
+internal const val SEAMLESS_SWAP_MANUAL_PREROLL_MS = 3_500L
+internal const val SEAMLESS_SWAP_PREROLL_TAIL_GUARD_MS = 5_000L
+internal const val SEAMLESS_SWAP_RENDEZVOUS_LEAD_MS = 120L
+
+/**
+ * Picks a future timestamp ahead of [outgoingPosMs] so a remote replacement stream can buffer
+ * completely while paused, eliminating seek-chasing HTTP rebuffers. Returns null when the track
+ * is too close to ending to swap cleanly.
+ */
+internal fun computeSwapRendezvousPosMs(
+    outgoingPosMs: Long,
+    outgoingDurationMs: Long,
+    speed: Float,
+    basePrerollMs: Long,
+): Long? {
+    val safeSpeed = speed.coerceAtLeast(1f)
+    val prerollMs = (basePrerollMs * safeSpeed).toLong()
+    val target = outgoingPosMs.coerceAtLeast(0L) + prerollMs
+    if (outgoingDurationMs > 0L && target + SEAMLESS_SWAP_PREROLL_TAIL_GUARD_MS >= outgoingDurationMs) {
+        return null
+    }
+    return target
+}
+
+/**
+ * Silent speed multiplier that smoothly phase-locks a muted incoming ExoPlayer to the active
+ * stream without issuing extra HTTP seeks or decoder flushes.
+ * Positive [driftMs] means incoming is behind (speed up slightly); negative means ahead (slow down).
+ */
+internal fun sourceSlewSpeedFactor(driftMs: Long): Float {
+    val absDrift = kotlin.math.abs(driftMs)
+    val mag = when {
+        absDrift <= 4L -> return 1f
+        absDrift >= 120L -> 0.12f
+        absDrift >= 40L -> 0.08f
+        absDrift >= 16L -> 0.05f
+        else -> 0.025f
+    }
+    return if (driftMs > 0L) 1f + mag else 1f - mag
+}
+
+internal fun sourceSwapHasBuffer(bufferMs: Long, speed: Float): Boolean =
+    bufferMs >= (900L * speed.coerceAtLeast(1f)).toLong()
+
+/** Positive drift means the new stream is behind. A stream ahead needs an earlier seek. */
+internal fun correctedSourceLeadMs(
+    previousLead: Long,
+    drift: Long,
+    maxLeadMs: Long = 250L,
+): Long = (previousLead + drift).coerceIn(-maxLeadMs, maxLeadMs)
+
+/**
+ * Prevents a pinned session stream from hijacking an explicit HTTP(S) replacement URL
+ * targeting a different format/provider cache key (e.g. YouTube itag 251 -> 774 or JioSaavn).
+ */
+internal fun shouldApplyPinnedStream(
+    scheme: String?,
+    explicitCacheKey: String?,
+    pinnedCacheKey: String,
+): Boolean {
+    if ((scheme == "http" || scheme == "https") && !explicitCacheKey.isNullOrBlank()) {
+        return explicitCacheKey == pinnedCacheKey
+    }
+    return true
 }

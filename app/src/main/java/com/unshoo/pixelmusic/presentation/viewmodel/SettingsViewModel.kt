@@ -1152,7 +1152,6 @@ class SettingsViewModel @Inject constructor(
     fun logoutYoutube() {
         viewModelScope.launch {
             datastoreRepository.saveYouTubeSession(com.unshoo.pixelmusic.data.model.youtube.Cookies(), "")
-            datastoreRepository.saveYtProfile("", "", "")
             val cookieManager = android.webkit.CookieManager.getInstance()
             cookieManager.removeAllCookies(null)
             cookieManager.flush()
@@ -1639,6 +1638,12 @@ fun setBeta05CleanInstallDisclaimerDismissed(dismissed: Boolean) {
         viewModelScope.launch {
             userPreferencesRepository.setAutoScanLrcFiles(enabled)
         }
+    }
+
+    val feedColors = userPreferencesRepository.feedColors
+
+    fun setFeedColors(home: Boolean, enabled: Boolean) {
+        viewModelScope.launch { userPreferencesRepository.setFeedColors(home, enabled) }
     }
 
     fun setPerformanceModeEnabled(enabled: Boolean) {

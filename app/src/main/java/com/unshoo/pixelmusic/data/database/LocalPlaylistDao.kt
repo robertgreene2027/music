@@ -66,14 +66,51 @@ interface LocalPlaylistDao {
     }
 
     @Transaction
-    suspend fun saveSpotifyImport(entity: PlaylistEntity, songIds: List<String>, unmatched: Int) {
-        require(songIds.isNotEmpty())
+    suspend fun addMissingSpotifyPlaylists(playlists: List<PlaylistEntity>) {
+        for (playlist in playlists) {
+            if (getPlaylistById(playlist.id) == null) upsertPlaylist(playlist)
+        }
+    }
+
+    // Only extend a matching prefix. A partial refresh must never truncate a saved playlist.
+    @Transaction
+    suspend fun extendSpotifyImport(id: String, ids: List<String>) {
+        if (getPlaylistById(id)?.source != "SPOTIFY") return
+        val previous = getSongIdsForPlaylist(id)
+        if (ids.size <= previous.size || ids.take(previous.size) != previous) return
+        upsertPlaylistSongs(ids.drop(previous.size).mapIndexed { index, songId ->
+            PlaylistSongEntity(playlistId = id, songId = songId, sortOrder = previous.size + index)
+        })
+    }
+
+    @Query("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM playlist_songs WHERE playlist_id = :id")
+    suspend fun nextPlaylistPosition(id: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMissingPlaylistSongs(entities: List<PlaylistSongEntity>)
+
+    /** Account sync is additive. Keep existing edits, ordering and covers even on partial reads. */
+    @Transaction
+    suspend fun appendSpotifySongs(id: String, ids: List<String>) {
+        if (ids.isEmpty() || getPlaylistById(id)?.source != "SPOTIFY") return
+        val start = nextPlaylistPosition(id)
+        insertMissingPlaylistSongs(ids.distinct().mapIndexed { index, songId ->
+            PlaylistSongEntity(playlistId = id, songId = songId, sortOrder = start + index)
+        })
+    }
+
+    @Transaction
+    suspend fun saveSpotifyImport(
+        entity: PlaylistEntity, songIds: List<String>, unmatched: Int, librarySync: Boolean = false
+    ) {
+        require(songIds.isNotEmpty() || (librarySync && unmatched == 0))
         val existing = getPlaylistById(entity.id)
         if (existing == null) {
             upsertPlaylist(entity)
         } else {
             val previous = getSongIdsForPlaylist(entity.id)
-            check(previous.isEmpty() || (unmatched == 0 && songIds.size >= previous.size)) {
+            check(previous.isEmpty() || (unmatched == 0 && (librarySync || songIds.size >= previous.size)) ||
+                (librarySync && songIds.take(previous.size) == previous)) {
                 "Matched ${songIds.size} unique songs. Existing playlist kept because this import was incomplete or smaller."
             }
             updatePlaylist(existing.copy(lastModified = entity.lastModified))

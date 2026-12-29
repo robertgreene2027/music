@@ -3,9 +3,8 @@ package com.unshoo.pixelmusic.presentation.components.subcomps
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,6 +17,12 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -69,7 +74,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -81,6 +85,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.unshoo.pixelmusic.R
 import com.unshoo.pixelmusic.data.model.MusicFolder
+import com.unshoo.pixelmusic.data.model.StorageFilter
 import com.unshoo.pixelmusic.ui.theme.GoogleSansRounded
 import java.io.File
 import androidx.compose.ui.res.stringResource
@@ -102,7 +107,6 @@ private val LibraryActionRippleConfiguration = RippleConfiguration(
 @Composable
 fun LibraryActionRow(
     onMainActionClick: () -> Unit,
-    iconRotation: Float,
     onSortClick: () -> Unit,
     onLocateClick: () -> Unit = {},
     showSortButton: Boolean,
@@ -121,8 +125,10 @@ fun LibraryActionRow(
     isShuffleEnabled: Boolean = false,
     // Storage Filter
     showStorageFilterButton: Boolean = false,
-    currentStorageFilter: com.unshoo.pixelmusic.data.model.StorageFilter = com.unshoo.pixelmusic.data.model.StorageFilter.ALL,
-    onStorageFilterClick: () -> Unit = {}
+    currentStorageFilter: StorageFilter = StorageFilter.ALL,
+    onStorageFilterClick: () -> Unit = {},
+    librarySource: String? = null,
+    onSourceSelected: (String) -> Unit = {},
 ) {
     val shouldShowImport = isPlaylistTab && showImportButton
 
@@ -165,14 +171,10 @@ fun LibraryActionRow(
                     label = "NewButtonEndCorner"
                 )
 
-                val importButtonStartCorner by animateDpAsState(
-                    targetValue = innerCorner,
-                    label = "ImportButtonStartCorner"
-                )
+                // Keep the toolbar stable across tabs, with a compact connected New / Import pair.
+                val colors = MaterialTheme.colorScheme
+                val playlistAction = Modifier.height(genHeight).padding(vertical = 3.dp)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    // Determine button colors based on shuffle state (not for playlist tab)
-                    val buttonContainerColor = MaterialTheme.colorScheme.tertiaryContainer
-                    val buttonContentColor = MaterialTheme.colorScheme.onTertiaryContainer
                     val mainActionShape = remember(newButtonEndCorner) {
                         RoundedCornerShape(
                             topStart = 26.dp,
@@ -186,15 +188,16 @@ fun LibraryActionRow(
                         onClick = onMainActionClick,
                         shape = mainActionShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = buttonContainerColor,
-                            contentColor = buttonContentColor
+                            containerColor = if (isPlaylistTab) colors.primaryContainer else colors.tertiaryContainer,
+                            contentColor = if (isPlaylistTab) colors.onPrimaryContainer else colors.onTertiaryContainer
                         ),
                         elevation = ButtonDefaults.filledTonalButtonElevation(
                             defaultElevation = 0.dp,
                             pressedElevation = 0.dp
                         ),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        modifier = Modifier.height(genHeight)
+                        contentPadding = if (isPlaylistTab) PaddingValues(horizontal = 11.dp, vertical = 4.dp)
+                            else PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = if (isPlaylistTab) playlistAction else Modifier.height(genHeight)
                     ) {
                         val icon = if (isPlaylistTab) Icons.AutoMirrored.Rounded.PlaylistAdd else Icons.Rounded.Shuffle
                         val text = if (isPlaylistTab) {
@@ -210,17 +213,18 @@ fun LibraryActionRow(
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(if (isPlaylistTab) 5.dp else 8.dp)
                         ) {
                             Icon(
                                 imageVector = icon,
                                 contentDescription = contentDesc,
-                                modifier = Modifier.size(20.dp).rotate(iconRotation)
+                                modifier = Modifier.size(if (isPlaylistTab) 18.dp else 20.dp)
                             )
                             Text(
                                 text = text,
                                 overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                style = if (isPlaylistTab) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -228,35 +232,12 @@ fun LibraryActionRow(
 
                     AnimatedVisibility(
                         visible = shouldShowImport,
-                        enter = fadeIn() + expandHorizontally(
-                            expandFrom = Alignment.Start,
-                            clip = false, // <— evita el “corte” durante la expansión
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessLow
-                            )
-                        ),
-                        exit = fadeOut() + shrinkHorizontally(
-                            shrinkTowards = Alignment.Start,
-                            clip = false, // <— evita el “corte” durante la expansión
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            )
-                        )
+                        enter = fadeIn(tween(150)) + expandHorizontally(tween(190), expandFrom = Alignment.Start),
+                        exit = fadeOut(tween(100)) + shrinkHorizontally(tween(165), shrinkTowards = Alignment.Start),
                     ) {
                         Row(modifier = Modifier.height(genHeight), verticalAlignment = Alignment.CenterVertically) {
-                            Spacer(modifier = Modifier.width(8.dp))
-
-                            val importButtonShape = remember(importButtonStartCorner) {
-                                RoundedCornerShape(
-                                    topStart = importButtonStartCorner,
-                                    bottomStart = importButtonStartCorner,
-                                    topEnd = 26.dp,
-                                    bottomEnd = 26.dp
-                                )
-                            }
-
+                            Spacer(modifier = Modifier.width(4.dp))
+                            val importButtonShape = RoundedCornerShape(innerCorner, outerCorner, outerCorner, innerCorner)
                             FilledTonalButton(
                                 onClick = onImportM3uClick,
                                 shape = importButtonShape,
@@ -268,25 +249,23 @@ fun LibraryActionRow(
                                     defaultElevation = 0.dp,
                                     pressedElevation = 0.dp
                                 ),
-                                contentPadding = PaddingValues(
-                                    horizontal = 14.dp,
-                                    vertical = 10.dp
-                                ),
-                                modifier = Modifier.height(genHeight)
+                                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp),
+                                modifier = playlistAction
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.rounded_upload_file_24),
                                         contentDescription = stringResource(R.string.cd_import_m3u_playlist),
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                     Text(
                                         text = stringResource(R.string.import_file),
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Medium
                                     )
                                 }
@@ -389,42 +368,28 @@ fun LibraryActionRow(
                     enter = slideInHorizontally(initialOffsetX = { it / 2 }) + fadeIn(),
                     exit = slideOutHorizontally(targetOffsetX = { it / 2 }) + fadeOut()
                 ) {
-                     val finalIcon = when(currentStorageFilter) {
-                          com.unshoo.pixelmusic.data.model.StorageFilter.ALL -> Icons.Rounded.Dataset
-                          com.unshoo.pixelmusic.data.model.StorageFilter.LOCAL -> Icons.Rounded.PhoneAndroid
-                          com.unshoo.pixelmusic.data.model.StorageFilter.TELEGRAM -> ImageVector.vectorResource(id = R.drawable.telegram)
-                          com.unshoo.pixelmusic.data.model.StorageFilter.YOUTUBE -> ImageVector.vectorResource(id = R.drawable.ic_youtube)
-                          com.unshoo.pixelmusic.data.model.StorageFilter.ONLINE -> Icons.Rounded.Cloud
-                      }
-                      val tooltipText = when(currentStorageFilter) {
-                          com.unshoo.pixelmusic.data.model.StorageFilter.ALL -> stringResource(R.string.library_storage_filter_all_songs)
-                          com.unshoo.pixelmusic.data.model.StorageFilter.LOCAL -> stringResource(R.string.library_storage_filter_local)
-                          com.unshoo.pixelmusic.data.model.StorageFilter.TELEGRAM -> stringResource(R.string.library_storage_filter_telegram)
-                          com.unshoo.pixelmusic.data.model.StorageFilter.YOUTUBE -> stringResource(R.string.library_storage_filter_youtube)
-                          com.unshoo.pixelmusic.data.model.StorageFilter.ONLINE -> stringResource(R.string.library_storage_filter_online)
-                      }
-                     val tooltipState = rememberTooltipState()
-
-                    @OptIn(ExperimentalMaterial3Api::class)
-                    TooltipBox(
-                        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-                        tooltip = {
-                            PlainTooltip {
-                                Text(tooltipText)
-                            }
-                        },
-                        state = tooltipState
-                    ) {
-                        FilledTonalIconButton(
-                            onClick = onStorageFilterClick,
-                            shape = filterButtonShape,
-                            modifier = Modifier.size(genHeight)
+                    if (librarySource != null) {
+                        LibrarySourceMenu(librarySource, filterButtonShape, onSourceSelected)
+                    } else {
+                        val tooltipText = stringResource(when (currentStorageFilter) {
+                            StorageFilter.ALL -> R.string.library_storage_filter_all_songs
+                            StorageFilter.LOCAL -> R.string.library_storage_filter_local
+                            StorageFilter.TELEGRAM -> R.string.library_storage_filter_telegram
+                            StorageFilter.YOUTUBE -> R.string.library_storage_filter_youtube
+                            StorageFilter.ONLINE -> R.string.library_storage_filter_online
+                        })
+                        TooltipBox(
+                            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+                            tooltip = { PlainTooltip { Text(tooltipText) } },
+                            state = rememberTooltipState()
                         ) {
-                             Icon(
-                                 imageVector = finalIcon,
-                                 contentDescription = tooltipText,
-                                 tint = if (currentStorageFilter == com.unshoo.pixelmusic.data.model.StorageFilter.YOUTUBE) Color.Unspecified else androidx.compose.material3.LocalContentColor.current
-                             )
+                            FilledTonalIconButton(
+                                onClick = onStorageFilterClick,
+                                shape = filterButtonShape,
+                                modifier = Modifier.size(genHeight)
+                            ) {
+                                SourceIcon(currentStorageFilter.name, tooltipText)
+                            }
                         }
                     }
                 }
@@ -578,4 +543,61 @@ fun Breadcrumbs(
         }
     }
     }
+}
+
+private val librarySources = linkedMapOf(
+    "ALL" to R.string.library_storage_filter_all_songs,
+    "YOUTUBE" to R.string.liked_source_youtube,
+    "TELEGRAM" to R.string.library_storage_filter_telegram,
+    "SPOTIFY" to R.string.liked_source_spotify,
+    "LOCAL" to R.string.liked_source_local,
+)
+
+@Composable
+private fun LibrarySourceMenu(
+    selected: String,
+    shape: androidx.compose.ui.graphics.Shape,
+    onSelect: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        FilledTonalIconButton(
+            onClick = { expanded = true },
+            shape = shape,
+            modifier = Modifier.size(genHeight),
+        ) {
+            SourceIcon(selected, stringResource(librarySources.getValue(selected)))
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            librarySources.forEach { (source, label) ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(label)) },
+                    leadingIcon = { SourceIcon(source, null) },
+                    trailingIcon = {
+                        if (source == selected) Icon(Icons.Rounded.Check, contentDescription = null)
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(source)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceIcon(source: String, description: String?) {
+    val icon = when (source) {
+        "ONLINE" -> Icons.Rounded.Cloud
+        "LOCAL" -> Icons.Rounded.PhoneAndroid
+        "TELEGRAM" -> ImageVector.vectorResource(R.drawable.telegram)
+        "YOUTUBE" -> ImageVector.vectorResource(R.drawable.ic_youtube)
+        "SPOTIFY" -> ImageVector.vectorResource(R.drawable.ic_spotify)
+        else -> Icons.Rounded.Dataset
+    }
+    Icon(icon, description, tint = when (source) {
+        "SPOTIFY", "YOUTUBE" -> Color.Unspecified
+        else -> androidx.compose.material3.LocalContentColor.current
+    })
 }

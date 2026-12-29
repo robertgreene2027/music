@@ -57,6 +57,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.only
@@ -67,7 +68,6 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularWavyProgressIndicator
-import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
@@ -238,7 +238,7 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var syncManager: SyncManager
     @Inject
-    lateinit var appUpdateScheduler: com.unshoo.pixelmusic.data.worker.AppUpdateScheduler
+    lateinit var appUpdateScheduler: dagger.Lazy<com.unshoo.pixelmusic.data.worker.AppUpdateScheduler>
     @Inject
     lateinit var announcementsRepository: com.unshoo.pixelmusic.data.announcement.AnnouncementsRepository
     @Inject
@@ -365,15 +365,17 @@ class MainActivity : ComponentActivity() {
 
             // Check for crash log when app starts.
             LaunchedEffect(Unit) {
-                if (!isBenchmarkMode && CrashHandler.hasCrashLog()) {
-                    crashLogData = CrashHandler.getCrashLog()
-                    showCrashReportDialog = true
-                }
                 if (!isBenchmarkMode) {
-                    com.unshoo.pixelmusic.data.announcement.AnnouncementCheckWorker.schedule(this@MainActivity)
-                    appUpdateScheduler.schedulePeriodicCheck()
+                    crashLogData = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        CrashHandler.getCrashLog()
+                    }
+                    showCrashReportDialog = crashLogData != null
+                    val scheduler = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.unshoo.pixelmusic.data.announcement.AnnouncementCheckWorker.schedule(applicationContext)
+                        appUpdateScheduler.get().also { it.schedulePeriodicCheck() }
+                    }
                     // Shows the update sheet on app open when a newer release is available.
-                    appUpdateScheduler.checkOnStartupIfNeeded(lifecycleScope) { release, asset ->
+                    scheduler.checkOnStartupIfNeeded(lifecycleScope) { release, asset ->
                         if (_pendingUpdateRelease.value == null) {
                             _pendingUpdateRelease.value = release to asset
                         }
@@ -457,32 +459,15 @@ class MainActivity : ComponentActivity() {
                                     com.unshoo.pixelmusic.utils.perf.PerfTracker.markFirstMeaningfulUi()
                                 })
                             } else {
-                                val isInitialFetchFinished by com.unshoo.pixelmusic.utils.AppReadinessSignal.isInitialFetchFinished.collectAsStateWithLifecycle()
-                                var isFreshStartLoading by rememberSaveable { mutableStateOf(!isInitialFetchFinished) }
-
-                                LaunchedEffect(isInitialFetchFinished) {
-                                    if (isInitialFetchFinished) {
-                                        isFreshStartLoading = false
-                                        com.unshoo.pixelmusic.utils.perf.PerfTracker.markFirstMeaningfulUi()
-                                        com.unshoo.pixelmusic.utils.perf.PerfTracker.markHomeClickable()
-                                        com.unshoo.pixelmusic.utils.perf.PerfTracker.markStartupNetworkSettled()
-                                    }
-                                }
+                                // Screens show their own loading states. Keep navigation and
+                                // playback available while recommendations are still loading.
+                                MainAppContent(playerViewModel, mainViewModel)
                                 LaunchedEffect(Unit) {
-                                    delay(2500L)
-                                    isFreshStartLoading = false
-                                }
-
-                                Box(modifier = Modifier.fillMaxSize()) {
-                                    MainAppContent(playerViewModel, mainViewModel)
-
-                                    AnimatedVisibility(
-                                        visible = isFreshStartLoading,
-                                        enter = fadeIn(),
-                                        exit = fadeOut(animationSpec = tween(400))
-                                    ) {
-                                        FreshStartLoadingScreen()
-                                    }
+                                    androidx.compose.runtime.withFrameNanos { }
+                                    com.unshoo.pixelmusic.utils.perf.PerfTracker.markFirstMeaningfulUi()
+                                    com.unshoo.pixelmusic.utils.perf.PerfTracker.markHomeClickable()
+                                    com.unshoo.pixelmusic.utils.AppReadinessSignal.awaitInitialFetchFinished()
+                                    com.unshoo.pixelmusic.utils.perf.PerfTracker.markStartupNetworkSettled()
                                 }
                             }
                         }
@@ -559,7 +544,7 @@ class MainActivity : ComponentActivity() {
         when {
             // Notification tap for a new announcement: open the announcements inbox.
             intent.action == com.unshoo.pixelmusic.data.announcement.AnnouncementNotifier.ACTION_OPEN_ANNOUNCEMENTS -> {
-                announcementsRepository.openInbox()
+                announcementsRepository.openInbox(fromNotification = true)
             }
             // Handle notification tap to show update dialog
             intent.action == com.unshoo.pixelmusic.data.notification.AppUpdateNotificationManager.ACTION_SHOW_UPDATE_DIALOG -> {
@@ -825,19 +810,6 @@ class MainActivity : ComponentActivity() {
                     textAlign = TextAlign.Center
                 )
             }
-        }
-    }
-
-    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-    @Composable
-    private fun FreshStartLoadingScreen() {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
-            contentAlignment = Alignment.Center
-        ) {
-            ContainedLoadingIndicator()
         }
     }
 
@@ -1134,9 +1106,11 @@ class MainActivity : ComponentActivity() {
             initialValue = com.unshoo.pixelmusic.data.preferences.DEFAULT_SEEKER_ANIMATION_DURATION_MS
         )
         val navBarFrostedBlur = !performanceModeEnabled && useBlurEffects && navBarFrostedBlurPreference
+        val feedColors by userPreferencesRepository.feedColors.collectAsStateWithLifecycle(initialValue = null)
         val mainBackdropSource = com.unshoo.pixelmusic.presentation.components.rememberBackdropSource()
 
         CompositionLocalProvider(
+            com.unshoo.pixelmusic.presentation.components.LocalFeedColors provides feedColors,
             LocalAppHapticsConfig provides appHapticsConfig,
             LocalHapticFeedback provides scopedHapticFeedback,
             com.unshoo.pixelmusic.presentation.components.LocalBackdropSource provides mainBackdropSource,
@@ -1349,7 +1323,9 @@ class MainActivity : ComponentActivity() {
                                 (hasSong || isPreparing) && !isUndoBarVisible
                             }.distinctUntilChanged()
                         }.collectAsStateWithLifecycle(initialValue = false)
-                        val routesWithHiddenMiniPlayer = remember { setOf(Screen.NavBarCrRad.route, Screen.Wrapped.route) }
+                        val routesWithHiddenMiniPlayer = remember {
+                            setOf(Screen.NavBarCrRad.route, Screen.Wrapped.route, Screen.YoutubeAuth.route)
+                        }
                         val shouldHideMiniPlayer by remember(currentRoute) {
                             derivedStateOf { currentRoute in routesWithHiddenMiniPlayer }
                         }
@@ -1506,14 +1482,19 @@ class MainActivity : ComponentActivity() {
                         val isMiniPlayerDismissingForOverlay by playerViewModel.isMiniPlayerDismissing.collectAsStateWithLifecycle()
                         // (Removed an unused read of playerContentExpansionFraction.value here: reading
                         // it in composition recomposed this whole block on every animation frame.)
-                        val isUndoBarVisibleForOverlay by remember {
+                        val dismissUndoBarSlice by remember {
                             playerViewModel.playerUiState
-                                .map { it.showDismissUndoBar }
+                                .map { state ->
+                                    DismissUndoBarSlice(
+                                        isVisible = state.showDismissUndoBar,
+                                        durationMillis = state.undoBarVisibleDuration
+                                    )
+                                }
                                 .distinctUntilChanged()
-                        }.collectAsStateWithLifecycle(initialValue = false)
+                        }.collectAsStateWithLifecycle(initialValue = DismissUndoBarSlice())
                         val isExpandedOrExpanding by remember {
                             derivedStateOf {
-                                !isUndoBarVisibleForOverlay &&
+                                !dismissUndoBarSlice.isVisible &&
                                     !isMiniPlayerDismissingForOverlay &&
                                     showPlayerContentInitially &&
                                     playerViewModel.playerContentExpansionFraction.value > 0.01f
@@ -1561,6 +1542,52 @@ class MainActivity : ComponentActivity() {
                                 null
                             }
 
+                        val showSmartMixFab = currentRoute != Screen.Search.route &&
+                            !showBirthdaySurprise && !showPlayStoreAnnouncement && !announcementsInboxOpen &&
+                            pendingAnnouncement == null && shouldRenderNavigationBar
+                        val isMiniPlayerVisibleOnHome = showPlayerContentInitially && !shouldHideMiniPlayer
+                        // Undo replaces the mini player in the same slot, even after the song is cleared.
+                        val fabLift = animateDpAsState(
+                            targetValue = if (isMiniPlayerVisibleOnHome || dismissUndoBarSlice.isVisible)
+                                MiniPlayerHeight + MiniPlayerBottomSpacer else 0.dp,
+                            animationSpec = tween(if (performanceModeEnabled) 0 else 200),
+                            label = "Smart Mix clearance"
+                        )
+                        val fabBaseBottom = (if (useNavigationRail) miniPlayerBottomMargin
+                            else innerPadding.calculateBottomPadding()) + 12.dp
+                        val fabEndPadding = if (useNavigationRail) safeEnd + 16.dp else horizontalPadding + 16.dp
+                        val offlineSmartMixViewModel: com.unshoo.pixelmusic.presentation.viewmodel.OfflineSmartMixViewModel =
+                            androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel()
+                        AnimatedVisibility(
+                            visible = showSmartMixFab,
+                            enter = fadeIn(animationSpec = tween(180)) + scaleIn(initialScale = 0.85f, animationSpec = tween(180)),
+                            exit = fadeOut(animationSpec = tween(140)) + androidx.compose.animation.scaleOut(targetScale = 0.85f, animationSpec = tween(140)),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = fabEndPadding, bottom = fabBaseBottom)
+                                .offset { androidx.compose.ui.unit.IntOffset(0, -fabLift.value.roundToPx()) }
+                                .graphicsLayer {
+                                    val expansion = if (isMiniPlayerVisibleOnHome) {
+                                        playerViewModel.playerContentExpansionFraction.value.coerceIn(0f, 1f)
+                                    } else 0f
+                                    val vis = navBarVisibilityProgressState.value.coerceIn(0f, 1f)
+                                    val shown = (1f - expansion) * vis
+                                    alpha = shown
+                                    scaleX = 0.85f + 0.15f * shown
+                                    scaleY = 0.85f + 0.15f * shown
+                                }
+                        ) {
+                            com.unshoo.pixelmusic.presentation.components.SmartMixFloatingButton(
+                                onClick = {
+                                    if (!isExpandedOrExpanding) {
+                                        offlineSmartMixViewModel.open(
+                                            com.unshoo.pixelmusic.presentation.viewmodel.SmartMixTarget.Library
+                                        )
+                                    }
+                                }
+                            )
+                        }
+
                         UnifiedPlayerSheetV2(
                             playerViewModel = playerViewModel,
                             sheetCollapsedTargetY = sheetCollapsedTargetY,
@@ -1573,16 +1600,6 @@ class MainActivity : ComponentActivity() {
                             isNavBarHidden = isNavBarEffectivelyHidden || useNavigationRail
                         )
 
-                        val dismissUndoBarSlice by remember {
-                            playerViewModel.playerUiState
-                                .map { state ->
-                                    DismissUndoBarSlice(
-                                        isVisible = state.showDismissUndoBar,
-                                        durationMillis = state.undoBarVisibleDuration
-                                    )
-                                }
-                                .distinctUntilChanged()
-                        }.collectAsStateWithLifecycle(initialValue = DismissUndoBarSlice())
                         val onUndoDismissPlaylist = remember(playerViewModel) {
                             { playerViewModel.undoDismissPlaylist() }
                         }
@@ -1636,7 +1653,35 @@ class MainActivity : ComponentActivity() {
                         }
 
                         if (announcementsInboxOpen) {
+                            val inboxTabs by birthdaySurpriseViewModel.inboxTabs.collectAsStateWithLifecycle()
+                            val fromTeam by birthdaySurpriseViewModel.fromTeamNotification.collectAsStateWithLifecycle()
+                            val musicUpdates by birthdaySurpriseViewModel.musicUpdates.collectAsStateWithLifecycle()
                             com.unshoo.pixelmusic.presentation.components.AnnouncementsInboxSheet(
+                                music = musicUpdates,
+                                visibleTabs = inboxTabs,
+                                fromTeamNotification = fromTeam,
+                                onSaveTabs = birthdaySurpriseViewModel::setInboxTabs,
+                                onSongsRead = birthdaySurpriseViewModel::markSongsRead,
+                                onTeamRead = birthdaySurpriseViewModel::markTeamRead,
+                                onHideArtist = birthdaySurpriseViewModel::hideMusicArtist,
+                                onOpenAlbum = { release ->
+                                    val albumId = release.targetAlbumId ?: return@AnnouncementsInboxSheet
+                                    birthdaySurpriseViewModel.closeInbox()
+                                    navController.navigateSafely(Screen.AlbumDetail.createRoute(albumId))
+                                },
+                                onRelease = { release ->
+                                    birthdaySurpriseViewModel.closeInbox()
+                                    if (release.song) {
+                                        val uri = android.net.Uri.parse("https://music.youtube.com/watch")
+                                            .buildUpon().appendQueryParameter("v", release.id).build()
+                                        playerViewModel.openYouTubeMusicLink(uri)
+                                    } else {
+                                        playerViewModel.openYouTubeMusicLink(
+                                            android.net.Uri.parse("https://music.youtube.com/browse")
+                                                .buildUpon().appendPath(release.id).build()
+                                        )
+                                    }
+                                },
                                 announcements = birthdaySiteConfig.announcements,
                                 readAt = inboxReadAtSnapshot,
                                 onDismiss = { birthdaySurpriseViewModel.closeInbox() },
@@ -1650,6 +1695,13 @@ class MainActivity : ComponentActivity() {
                                 onDismiss = { birthdaySurpriseViewModel.dismissAnnouncement() },
                             )
                         }
+
+                        com.unshoo.pixelmusic.presentation.components.SmartMixHost(
+                            playerViewModel = playerViewModel,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = innerPadding.calculateBottomPadding() + MiniPlayerBottomSpacer + MiniPlayerHeight)
+                        )
                     }
                 }
             }

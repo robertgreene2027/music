@@ -1,4 +1,7 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class,
+)
 
 package com.unshoo.pixelmusic.presentation.screens.lossless
 
@@ -60,9 +63,16 @@ import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.toShape
+import androidx.compose.ui.graphics.Shape
+import android.content.Intent
+import com.unshoo.pixelmusic.presentation.telegram.auth.TelegramLoginActivity
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -324,8 +334,10 @@ fun LosslessSourcesSettings(
             state = state,
             installedAddons = installedAddons,
             onDismiss = { showOrderBottomSheet = false },
+            onToggleLocal = viewModel::setLocalEnabled,
             onToggleMonochrome = viewModel::setMonochromeEnabled,
             onToggleApple = viewModel::setAppleEnabled,
+            onToggleTelegram = viewModel::setTelegramEnabled,
             onToggleSaavn = viewModel::setSaavnEnabled,
             onToggleAddon = viewModel::setAddonEnabled,
             onSaveOrder = viewModel::saveUnifiedOrder
@@ -335,8 +347,8 @@ fun LosslessSourcesSettings(
     removeConfirmAddon?.let { addon ->
         AlertDialog(
             onDismissRequest = { removeConfirmAddon = null },
-            title = { Text("Uninstall ${addon.name}?", fontFamily = GoogleSansRounded, fontWeight = FontWeight.Bold) },
-            text = { Text("This removes the module and its saved settings from your app.") },
+            title = { Text(stringResource(R.string.ui_label_dynamic_uninstall_1_s, addon.name), fontFamily = GoogleSansRounded, fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.ui_label_this_removes_the_module_and_its_saved_settings_from_your_app)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -344,12 +356,12 @@ fun LosslessSourcesSettings(
                         removeConfirmAddon = null
                     }
                 ) {
-                    Text("Uninstall", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.ui_label_uninstall), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { removeConfirmAddon = null }) {
-                    Text("Cancel")
+                    Text(stringResource(R.string.ui_label_cancel))
                 }
             },
             shape = RoundedCornerShape(24.dp)
@@ -416,46 +428,58 @@ private fun ModulesHubScreen(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Master Toggle Card
+        val context = LocalContext.current
+        // Master Toggle Hero Card (M3 Expressive container + morphing Cookie9Sided badge)
+        val masterContainer = if (state.losslessEnabled) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        }
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer
+            shape = RoundedCornerShape(28.dp),
+            color = masterContainer,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(50.dp)
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(MaterialShapes.Cookie9Sided.toShape())
+                        .background(
+                            if (state.losslessEnabled) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceContainerHighest
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.HighQuality,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Outlined.HighQuality,
+                        contentDescription = null,
+                        tint = if (state.losslessEnabled) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(26.dp)
+                    )
                 }
                 Spacer(Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Lossless Audio",
+                        text = stringResource(R.string.ui_label_lossless_audio),
                         style = MaterialTheme.typography.titleMedium,
                         fontFamily = GoogleSansRounded,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (state.losslessEnabled) "Lossless streams enabled" else "Fallback to standard stream",
+                        text = if (state.losslessEnabled) stringResource(R.string.ui_state_lossless_streams_enabled) else stringResource(R.string.ui_state_fallback_to_standard_stream),
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = GoogleSansRounded,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -472,133 +496,175 @@ private fun ModulesHubScreen(
             }
         }
 
-        // Provider Fallback Order Card
+        // Provider Fallback Order + Add more sources grouped M3 Expressive cards
         val activeSourcesPreview = remember(
-            state.sourceOrder,
+            state.unifiedOrder,
+            state.localEnabled,
             state.monochromeEnabled,
             state.appleEnabled,
-            state.saavnEnabled
+            state.telegramEnabled,
+            state.saavnEnabled,
+            installedAddons
         ) {
-            val list = mutableListOf<String>()
-            if (state.monochromeEnabled) list.add("Monochrome")
-            if (state.appleEnabled) list.add("Apple Music")
-            if (state.saavnEnabled) list.add("JioSaavn")
-            list.add("YouTube")
-            list.take(3).joinToString(" -> ") + if (list.size > 3) "..." else ""
-        }
-
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .clickable { onOpenOrderSheet() },
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.SwapVert,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Playback Provider Order",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontFamily = GoogleSansRounded,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = activeSourcesPreview,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = GoogleSansRounded,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            val orderedIds = state.unifiedOrder.ifEmpty { UnifiedSourceId.DEFAULT_BUILTIN_ORDER }
+            val labels = orderedIds.mapNotNull { id ->
+                when {
+                    UnifiedSourceId.isAddon(id) -> {
+                        val addonId = UnifiedSourceId.addonIdOrNull(id)
+                        installedAddons.firstOrNull { it.id == addonId && it.enabled }?.name
+                    }
+                    id == UnifiedSourceId.LOCAL && state.localEnabled -> "Local"
+                    id == UnifiedSourceId.MONOCHROME && state.monochromeEnabled -> "Monochrome"
+                    id == UnifiedSourceId.APPLE && state.appleEnabled -> "Apple"
+                    id == UnifiedSourceId.TELEGRAM && state.telegramEnabled -> "Telegram"
+                    id == UnifiedSourceId.JIOSAAVN && state.saavnEnabled -> "JioSaavn"
+                    id == UnifiedSourceId.YOUTUBE -> "YouTube"
+                    else -> null
                 }
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
             }
+            labels.take(4).joinToString(" → ") + if (labels.size > 4) "…" else ""
         }
 
-        // "Find more sources" Card (Solid Material 3, opens Addons subscreen directly)
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .clickable {
-                    onOpenSubScreen(LosslessSubScreen.ADDONS)
-                },
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer
-        ) {
-            Row(
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 10.dp, bottomEnd = 10.dp))
+                    .clickable { onOpenOrderSheet() },
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 10.dp, bottomEnd = 10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier.size(46.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(MaterialShapes.Clover4Leaf.toShape())
+                            .background(MaterialTheme.colorScheme.secondaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
-                            imageVector = Icons.Outlined.Extension,
+                            imageVector = Icons.Outlined.SwapVert,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.ui_label_playback_provider_order),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = GoogleSansRounded,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = activeSourcesPreview,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = GoogleSansRounded,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Add more sources",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontFamily = GoogleSansRounded,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Add a module from the catalog or from a link",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = GoogleSansRounded,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            }
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp, bottomStart = 24.dp, bottomEnd = 24.dp))
+                    .clickable { onOpenSubScreen(LosslessSubScreen.ADDONS) },
+                shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp, bottomStart = 24.dp, bottomEnd = 24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(MaterialShapes.Cookie6Sided.toShape())
+                            .background(MaterialTheme.colorScheme.tertiaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Extension,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.ui_label_add_more_sources),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = GoogleSansRounded,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.ui_label_add_a_module_from_the_catalog_or_from_a_link),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = GoogleSansRounded,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
-                )
             }
         }
 
-
         // Section Title: MODULES
         Text(
-            text = "MODULES",
+            text = stringResource(R.string.ui_label_modules),
             style = MaterialTheme.typography.labelLarge,
             fontFamily = GoogleSansRounded,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = 4.dp, top = 6.dp)
+            modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 2.dp)
         )
 
         // 1. Installed Addons (addon First, with full options matching Image 4!)
@@ -639,7 +705,7 @@ private fun ModulesHubScreen(
             icon = Icons.Rounded.GraphicEq,
             iconContainerColor = Color(0xFF1E1E1E),
             iconColor = Color.White,
-            title = "Monochrome",
+            title = stringResource(R.string.ui_label_monochrome),
             providerLabel = "Built-in · v3.0",
             statusText = monoStatusText,
             isWarning = monoWarning,
@@ -652,89 +718,129 @@ private fun ModulesHubScreen(
         )
 
         // 3. Apple Music
-        val appleSubtitle = when {
-            state.appleMediaUserToken.isNotBlank() -> "Account connected · AAC / HE-AAC"
-            else -> "Not signed in"
+        val appleConnected = state.appleMediaUserToken.isNotBlank()
+        val appleSubtitle = if (appleConnected) "Account connected · AAC / HE-AAC" else "Not signed in"
+        val moduleStackTop = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+        val moduleStackMid = RoundedCornerShape(10.dp)
+        val moduleStackBottom = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ModuleCard(
+                icon = null,
+                iconShape = RoundedCornerShape(14.dp),
+                iconContainerColor = Color.Transparent,
+                iconColor = Color.White,
+                title = "Apple Music",
+                subtitle = appleSubtitle,
+                pillTag = if (appleConnected) "Connected" else "Built in",
+                pillAccent = appleConnected,
+                versionTag = "v1.0",
+                cardShape = moduleStackTop,
+                onClick = { onOpenSubScreen(LosslessSubScreen.APPLE_MUSIC) }
+            )
+
+            ModuleCard(
+                icon = Icons.Outlined.PlayCircle,
+                iconShape = MaterialShapes.Cookie6Sided.toShape(),
+                iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                iconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                title = stringResource(R.string.ui_label_innertubex),
+                subtitle = "YouTube · " + playbackClientOptions().getValue(playbackClient.name),
+                pillTag = "Built in",
+                versionTag = "Fallback",
+                cardShape = moduleStackMid,
+                onClick = { onOpenSubScreen(LosslessSubScreen.INNERTUBE_X) }
+            )
+
+            // ArchiveTune Pool (Apple Music pooled accounts)
+            val isPoolConfigured = state.poolApiKey.isNotBlank() || state.poolBuildTimeKeyPresent
+            val poolSubtitle = if (isPoolConfigured) {
+                "${poolCounts.apple} pooled Apple Music account(s)"
+            } else {
+                "Multi-source pool · Tidal, Qobuz, Deezer…"
+            }
+            ModuleCard(
+                icon = Icons.Outlined.Cloud,
+                iconShape = MaterialShapes.Clover4Leaf.toShape(),
+                iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                iconColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                title = stringResource(R.string.ui_label_archivetune_pool),
+                subtitle = poolSubtitle,
+                pillTag = if (isPoolConfigured) "Active" else "Multi-Source",
+                pillAccent = isPoolConfigured,
+                versionTag = if (isPoolConfigured) "API v2.0" else "Key required",
+                cardShape = moduleStackMid,
+                onClick = { onOpenSubScreen(LosslessSubScreen.ARCHIVETUNE_POOL) }
+            )
+
+            // 5. JioSaavn
+            ModuleCard(
+                icon = Icons.Rounded.GraphicEq,
+                iconShape = MaterialShapes.Cookie9Sided.toShape(),
+                iconContainerColor = Color(0xFF2BC5B4),
+                iconColor = Color.White,
+                title = "JioSaavn",
+                subtitle = if (state.saavnEnabled) "On · AAC up to 320 kbps" else "Off · No account needed",
+                pillTag = if (state.saavnEnabled) "Enabled" else "Built in",
+                pillAccent = state.saavnEnabled,
+                versionTag = "v1.0",
+                cardShape = moduleStackMid,
+                onClick = { onOpenSubScreen(LosslessSubScreen.JIOSAAVN) }
+            )
+
+            // 6. Telegram Connections
+            val tgSubtitle = when {
+                state.telegramConnected && state.telegramChannelCount > 0 ->
+                    "Connected · ${state.telegramChannelCount} synced channel(s)"
+                state.telegramConnected ->
+                    "Connected · Cloud library ready"
+                else -> "Not signed in · Tap to connect"
+            }
+            ModuleCard(
+                icon = Icons.Rounded.Send,
+                iconShape = MaterialShapes.Cookie12Sided.toShape(),
+                iconContainerColor = Color(0xFF26A5E4),
+                iconColor = Color.White,
+                title = "Telegram Connections",
+                subtitle = tgSubtitle,
+                pillTag = if (state.telegramConnected) "Connected" else "Cloud",
+                pillAccent = state.telegramConnected,
+                versionTag = if (state.telegramEnabled) "In order" else "Muted",
+                cardShape = moduleStackBottom,
+                onClick = {
+                    context.startActivity(Intent(context, TelegramLoginActivity::class.java))
+                }
+            )
         }
-        ModuleCard(
-            icon = null,
-            iconContainerColor = Color.Transparent,
-            iconColor = Color.White,
-            title = "Apple Music",
-            subtitle = appleSubtitle,
-            pillTag = null,
-            versionTag = "Built in · v1.0",
-            onClick = { onOpenSubScreen(LosslessSubScreen.APPLE_MUSIC) }
-        )
 
-        ModuleCard(
-            icon = Icons.Outlined.PlayCircle,
-            iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-            iconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            title = "InnerTubeX",
-            subtitle = "YouTube · " + playbackClientOptions().getValue(playbackClient.name),
-            versionTag = stringResource(R.string.module_builtin),
-            onClick = { onOpenSubScreen(LosslessSubScreen.INNERTUBE_X) }
-        )
-
-        // ArchiveTune Pool (Apple Music pooled accounts)
-        val isPoolConfigured = state.poolApiKey.isNotBlank() || state.poolBuildTimeKeyPresent
-        val poolSubtitle = if (isPoolConfigured) {
-            "${poolCounts.apple} pooled Apple Music account(s)"
-        } else {
-            "Pooled Apple Music accounts"
-        }
-        ModuleCard(
-            icon = Icons.Outlined.Cloud,
-            iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-            iconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            title = "ArchiveTune Pool",
-            subtitle = poolSubtitle,
-            pillTag = "Pool",
-            versionTag = if (isPoolConfigured) "Configured · API v2.0" else "Key required",
-            onClick = { onOpenSubScreen(LosslessSubScreen.ARCHIVETUNE_POOL) }
-        )
-
-        // 5. JioSaavn (Lossless category before YouTube)
-        ModuleCard(
-            icon = Icons.Rounded.GraphicEq,
-            iconContainerColor = Color(0xFF2BC5B4),
-            iconColor = Color.White,
-            title = "JioSaavn",
-            subtitle = if (state.saavnEnabled) "On · No account needed" else "Off · No account needed",
-            pillTag = null,
-            versionTag = "Built in · v1.0",
-            onClick = { onOpenSubScreen(LosslessSubScreen.JIOSAAVN) }
-        )
-
-        Spacer(Modifier.height(8.dp))
-
-        // Cache reset button
+        // Cache reset button (compact expressive pill, no huge gap)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
+                .padding(top = 4.dp)
+                .clip(CircleShape)
                 .clickable { onClearCache() },
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 12.dp),
+                    .padding(vertical = 14.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Refresh,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Clear resolved streams cache",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = stringResource(R.string.ui_label_clear_resolved_streams_cache),
+                    style = MaterialTheme.typography.labelLarge,
                     fontFamily = GoogleSansRounded,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -806,7 +912,7 @@ private fun InstalledAddonModuleCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = if (addon.enabled) "On · No account needed" else "Off",
+                        text = if (addon.enabled) stringResource(R.string.ui_state_on_no_account_needed) else stringResource(R.string.ui_state_off),
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = GoogleSansRounded,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -935,7 +1041,7 @@ private fun InstalledAddonModuleCard(
                     ) {
                         Icon(Icons.Outlined.Settings, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Configure", fontFamily = GoogleSansRounded, style = MaterialTheme.typography.labelMedium)
+                        Text(stringResource(R.string.ui_label_configure), fontFamily = GoogleSansRounded, style = MaterialTheme.typography.labelMedium)
                     }
                 }
 
@@ -947,7 +1053,7 @@ private fun InstalledAddonModuleCard(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = "Delete",
+                        contentDescription = stringResource(R.string.ui_label_delete),
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(20.dp),
                     )
@@ -968,6 +1074,7 @@ private data class OrderItemData(
     val icon: ImageVector?,
     val iconBg: Color,
     val iconColor: Color,
+    val iconShape: Shape,
     val isEnabled: Boolean,
     val onToggle: (Boolean) -> Unit,
     val monogram: String? = null
@@ -978,8 +1085,10 @@ private fun ProviderOrderBottomSheet(
     state: LosslessSourcesUiState,
     installedAddons: List<InstalledAddon>,
     onDismiss: () -> Unit,
+    onToggleLocal: (Boolean) -> Unit,
     onToggleMonochrome: (Boolean) -> Unit,
     onToggleApple: (Boolean) -> Unit,
+    onToggleTelegram: (Boolean) -> Unit,
     onToggleSaavn: (Boolean) -> Unit,
     onToggleAddon: (String, Boolean) -> Unit,
     onSaveOrder: (List<String>) -> Unit
@@ -989,17 +1098,31 @@ private fun ProviderOrderBottomSheet(
     val haptics = LocalAppHapticsConfig.current
     val primaryContainer = MaterialTheme.colorScheme.primaryContainer
     val onPrimaryContainer = MaterialTheme.colorScheme.onPrimaryContainer
+    val secondaryContainer = MaterialTheme.colorScheme.secondaryContainer
+    val onSecondaryContainer = MaterialTheme.colorScheme.onSecondaryContainer
 
+    val resources = androidx.compose.ui.platform.LocalResources.current
+    val locales = androidx.compose.ui.platform.LocalConfiguration.current.locales
+    val localShape = MaterialShapes.Clover4Leaf.toShape()
+    val monoShape = MaterialShapes.SoftBurst.toShape()
+    val telegramShape = MaterialShapes.Cookie12Sided.toShape()
+    val saavnShape = MaterialShapes.Cookie9Sided.toShape()
+    val ytShape = MaterialShapes.Cookie6Sided.toShape()
+    val addonShape = MaterialShapes.Cookie6Sided.toShape()
     val initialItems = remember(
+        locales,
         installedAddons,
+        state.localEnabled,
         state.monochromeEnabled,
         state.appleEnabled,
+        state.telegramEnabled,
+        state.telegramConnected,
         state.saavnEnabled,
         state.unifiedOrder
     ) {
         val candidates = mutableListOf<OrderItemData>()
 
-        // 1. Newly added modules / Addons first
+        // 1. Installed addons
         installedAddons.forEach { addon ->
             candidates.add(
                 OrderItemData(
@@ -1009,6 +1132,7 @@ private fun ProviderOrderBottomSheet(
                     icon = Icons.Outlined.Extension,
                     iconBg = primaryContainer,
                     iconColor = onPrimaryContainer,
+                    iconShape = addonShape,
                     isEnabled = addon.enabled,
                     onToggle = { onToggleAddon(addon.id, it) },
                     monogram = addon.name.firstOrNull()?.uppercaseChar()?.toString() ?: "M"
@@ -1016,57 +1140,91 @@ private fun ProviderOrderBottomSheet(
             )
         }
 
-        // 2. Monochrome
+        // 2. Local files
+        candidates.add(
+            OrderItemData(
+                id = UnifiedSourceId.LOCAL,
+                title = "Local files",
+                subtitle = "On-device FLAC, WAV, MP3, M4A",
+                icon = Icons.Rounded.Folder,
+                iconBg = secondaryContainer,
+                iconColor = onSecondaryContainer,
+                iconShape = localShape,
+                isEnabled = state.localEnabled,
+                onToggle = onToggleLocal
+            )
+        )
+
+        // 3. Monochrome
         candidates.add(
             OrderItemData(
                 id = UnifiedSourceId.MONOCHROME,
-                title = "Monochrome",
-                subtitle = "Hi-Res FLAC up to 24-bit / 192 kHz",
+                title = resources.getString(R.string.ui_label_monochrome),
+                subtitle = resources.getString(R.string.ui_label_hi_res_flac_up_to_24_bit_192_khz),
                 icon = Icons.Rounded.GraphicEq,
                 iconBg = Color(0xFF1E1E1E),
                 iconColor = Color.White,
+                iconShape = monoShape,
                 isEnabled = state.monochromeEnabled,
                 onToggle = onToggleMonochrome
             )
         )
 
-        // 3. Apple Music
+        // 4. Apple Music
         candidates.add(
             OrderItemData(
                 id = UnifiedSourceId.APPLE,
                 title = "Apple Music",
-                subtitle = "AAC / HE-AAC stream",
+                subtitle = resources.getString(R.string.ui_label_aac_he_aac_stream),
                 icon = null,
                 iconBg = Color.Transparent,
                 iconColor = Color.White,
+                iconShape = RoundedCornerShape(12.dp),
                 isEnabled = state.appleEnabled,
                 onToggle = onToggleApple
             )
         )
 
-        // 4. JioSaavn
+        // 5. Telegram
+        candidates.add(
+            OrderItemData(
+                id = UnifiedSourceId.TELEGRAM,
+                title = "Telegram",
+                subtitle = if (state.telegramConnected) "Cloud library & channel streams" else "Not connected · Sign in to enable",
+                icon = Icons.Rounded.Send,
+                iconBg = Color(0xFF26A5E4),
+                iconColor = Color.White,
+                iconShape = telegramShape,
+                isEnabled = state.telegramEnabled,
+                onToggle = onToggleTelegram
+            )
+        )
+
+        // 6. JioSaavn
         candidates.add(
             OrderItemData(
                 id = UnifiedSourceId.JIOSAAVN,
                 title = "JioSaavn",
-                subtitle = "AAC up to 320 kbps · Indian Catalog",
+                subtitle = resources.getString(R.string.ui_label_aac_up_to_320_kbps_indian_catalog),
                 icon = Icons.Rounded.GraphicEq,
                 iconBg = Color(0xFF2BC5B4),
                 iconColor = Color.White,
+                iconShape = saavnShape,
                 isEnabled = state.saavnEnabled,
                 onToggle = onToggleSaavn
             )
         )
 
-        // 6. YouTube Music (Terminal fallback)
+        // 7. YouTube Music (Terminal fallback)
         candidates.add(
             OrderItemData(
                 id = UnifiedSourceId.YOUTUBE,
                 title = "YouTube Music",
-                subtitle = "Opus / AAC terminal fallback",
+                subtitle = resources.getString(R.string.ui_label_opus_aac_terminal_fallback),
                 icon = Icons.Rounded.PlayArrow,
                 iconBg = Color(0xFFFF0000),
                 iconColor = Color.White,
+                iconShape = ytShape,
                 isEnabled = true,
                 onToggle = { }
             )
@@ -1109,14 +1267,14 @@ private fun ProviderOrderBottomSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Playback Provider Order",
+                text = stringResource(R.string.ui_label_playback_provider_order),
                 style = MaterialTheme.typography.titleLarge,
                 fontFamily = GoogleSansRounded,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = "Drag a handle to change priority. Songs play from the first available active source.",
+                text = stringResource(R.string.ui_label_drag_a_handle_to_change_priority_songs_play_from_the_first_availa),
                 style = MaterialTheme.typography.bodySmall,
                 fontFamily = GoogleSansRounded,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1149,30 +1307,30 @@ private fun ProviderOrderBottomSheet(
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = item.iconBg,
-                                    modifier = Modifier.size(38.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(item.iconShape)
+                                        .background(item.iconBg),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        if (item.icon == null) {
-                                            AppleMusicIcon(Modifier.size(38.dp))
-                                        } else if (item.monogram != null) {
-                                            Text(
-                                                text = item.monogram,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontFamily = GoogleSansRounded,
-                                                fontWeight = FontWeight.Bold,
-                                                color = item.iconColor
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = item.icon,
-                                                contentDescription = null,
-                                                tint = item.iconColor,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
+                                    if (item.icon == null) {
+                                        AppleMusicIcon(Modifier.size(40.dp))
+                                    } else if (item.monogram != null) {
+                                        Text(
+                                            text = item.monogram,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontFamily = GoogleSansRounded,
+                                            fontWeight = FontWeight.Bold,
+                                            color = item.iconColor
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = item.icon,
+                                            contentDescription = null,
+                                            tint = item.iconColor,
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
                                 }
 
@@ -1225,7 +1383,7 @@ private fun ProviderOrderBottomSheet(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.DragHandle,
-                                        contentDescription = "Drag to reorder",
+                                        contentDescription = stringResource(R.string.ui_label_drag_to_reorder),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(22.dp)
                                     )
@@ -1278,14 +1436,14 @@ private fun ArchiveTunePoolScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Use ArchiveTune Pool",
+                        text = stringResource(R.string.ui_label_use_archivetune_pool),
                         style = MaterialTheme.typography.titleMedium,
                         fontFamily = GoogleSansRounded,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (state.poolEnabled) "Lossless playback routed through pooled instances" else "Pool instances disabled",
+                        text = if (state.poolEnabled) stringResource(R.string.ui_state_lossless_playback_routed_through_pooled_instances) else stringResource(R.string.ui_state_pool_instances_disabled),
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = GoogleSansRounded,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1336,7 +1494,7 @@ private fun ArchiveTunePoolScreen(
                     Spacer(Modifier.width(16.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "ArchiveTune Pool",
+                            text = stringResource(R.string.ui_label_archivetune_pool),
                             style = MaterialTheme.typography.titleLarge,
                             fontFamily = GoogleSansRounded,
                             fontWeight = FontWeight.Bold,
@@ -1362,7 +1520,7 @@ private fun ArchiveTunePoolScreen(
         AiApiKeyItem(
             apiKey = state.poolApiKey,
             onApiKeySave = onSaveApiKey,
-            title = "Pool API key",
+            title = stringResource(R.string.ui_label_pool_api_key),
             subtitle = buildString {
                 append("Read key from the pool dashboard (atp_…), sent as Authorization: Bearer. ")
                 append(
@@ -1424,7 +1582,7 @@ private fun ArchiveTunePoolScreen(
         // Conditional display of pooled sources
         if (isKeyEntered) {
             Text(
-                text = "POOLED SOURCES",
+                text = stringResource(R.string.ui_label_pooled_sources),
                 style = MaterialTheme.typography.labelLarge,
                 fontFamily = GoogleSansRounded,
                 fontWeight = FontWeight.Bold,
@@ -1448,7 +1606,7 @@ private fun ArchiveTunePoolScreen(
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Apple Music Pool",
+                            text = stringResource(R.string.ui_label_apple_music_pool),
                             style = MaterialTheme.typography.titleMedium,
                             fontFamily = GoogleSansRounded,
                             fontWeight = FontWeight.Bold,
@@ -1477,14 +1635,14 @@ private fun ArchiveTunePoolScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Enter API Key to Unlock Sources",
+                        text = stringResource(R.string.ui_label_enter_api_key_to_unlock_sources),
                         style = MaterialTheme.typography.titleMedium,
                         fontFamily = GoogleSansRounded,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Enter your ArchiveTune Pool API key above to unlock pooled Apple Music accounts.",
+                        text = stringResource(R.string.ui_label_enter_your_archivetune_pool_api_key_above_to_unlock_pooled_apple),
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = GoogleSansRounded,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1537,14 +1695,14 @@ private fun PoolHealthAndFeedCard(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Source Pool Health",
+                        text = stringResource(R.string.ui_label_source_pool_health),
                         style = MaterialTheme.typography.titleMedium,
                         fontFamily = GoogleSansRounded,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Live status of pooled accounts",
+                        text = stringResource(R.string.ui_label_live_status_of_pooled_accounts),
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = GoogleSansRounded,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1679,7 +1837,7 @@ private fun PoolHealthAndFeedCard(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("Details", style = MaterialTheme.typography.labelMedium)
+                        Text(stringResource(R.string.ui_label_details), style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -1728,7 +1886,7 @@ private fun JioSaavnModuleScreen(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = "J",
+                                text = stringResource(R.string.ui_label_j),
                                 style = MaterialTheme.typography.titleLarge,
                                 fontFamily = GoogleSansRounded,
                                 fontWeight = FontWeight.Bold,
@@ -1746,7 +1904,7 @@ private fun JioSaavnModuleScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = if (state.saavnEnabled) "On · No account needed" else "Off · No account needed",
+                            text = if (state.saavnEnabled) stringResource(R.string.ui_state_on_no_account_needed) else stringResource(R.string.ui_state_off_no_account_needed),
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = GoogleSansRounded,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1755,7 +1913,7 @@ private fun JioSaavnModuleScreen(
                 }
 
                 Text(
-                    text = "JioSaavn's catalog in AAC up to 320 kbps, no account needed. Strongest on Indian music.",
+                    text = stringResource(R.string.ui_label_jiosaavn_s_catalog_in_aac_up_to_320_kbps_no_account_needed_strong),
                     style = MaterialTheme.typography.bodyMedium,
                     fontFamily = GoogleSansRounded,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1764,7 +1922,7 @@ private fun JioSaavnModuleScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     
                     Text(
-                        text = "Built in · v1.0",
+                        text = stringResource(R.string.ui_label_built_in_v1_0),
                         style = MaterialTheme.typography.labelMedium,
                         fontFamily = GoogleSansRounded,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
@@ -1847,14 +2005,14 @@ private fun JioSaavnModuleScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Use JioSaavn",
+                        text = stringResource(R.string.ui_label_use_jiosaavn),
                         style = MaterialTheme.typography.titleMedium,
                         fontFamily = GoogleSansRounded,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Songs play from JioSaavn when it has them, in the order set under Audio Quality.",
+                        text = stringResource(R.string.ui_label_songs_play_from_jiosaavn_when_it_has_them_in_the_order_set_under),
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = GoogleSansRounded,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1885,7 +2043,7 @@ private fun JioSaavnModuleScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(
-                    text = "STREAM QUALITY",
+                    text = stringResource(R.string.ui_label_stream_quality),
                     style = MaterialTheme.typography.labelMedium,
                     fontFamily = GoogleSansRounded,
                     fontWeight = FontWeight.Bold,
@@ -1917,14 +2075,14 @@ private fun JioSaavnModuleScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "TEST PLAYBACK",
+                    text = stringResource(R.string.ui_label_test_playback),
                     style = MaterialTheme.typography.labelMedium,
                     fontFamily = GoogleSansRounded,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "Runs every step on this phone with 'Espresso': finding the song, opening the stream, and decoding the start of it, muted.",
+                    text = stringResource(R.string.ui_label_runs_every_step_on_this_phone_with_espresso_finding_the_song_open),
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = GoogleSansRounded,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1936,7 +2094,7 @@ private fun JioSaavnModuleScreen(
                 ) {
                     Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Run the test", fontFamily = GoogleSansRounded, fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.ui_label_run_the_test), fontFamily = GoogleSansRounded, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -1981,19 +2139,19 @@ private fun LosslessSourceVerifyCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = iconContainerColor,
-                    modifier = Modifier.size(46.dp)
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(MaterialShapes.SoftBurst.toShape())
+                        .background(iconContainerColor),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = iconColor,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconColor,
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -2051,7 +2209,7 @@ private fun LosslessSourceVerifyCard(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Verifying…",
+                        text = stringResource(R.string.ui_label_verifying),
                         style = MaterialTheme.typography.labelMedium,
                         fontFamily = GoogleSansRounded,
                         color = MaterialTheme.colorScheme.primary
@@ -2068,7 +2226,7 @@ private fun LosslessSourceVerifyCard(
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
                     ) {
                         Text(
-                            text = "Verify",
+                            text = stringResource(R.string.ui_label_verify),
                             fontFamily = GoogleSansRounded,
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.labelMedium
@@ -2088,16 +2246,21 @@ private fun ModuleCard(
     title: String,
     subtitle: String,
     pillTag: String? = null,
+    pillAccent: Boolean = false,
     versionTag: String,
+    iconShape: Shape = MaterialShapes.Cookie9Sided.toShape(),
+    cardShape: Shape = RoundedCornerShape(22.dp),
     onClick: () -> Unit
 ) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(cardShape)
             .clickable { onClick() },
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer
+        shape = cardShape,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
     ) {
         Row(
             modifier = Modifier
@@ -2105,19 +2268,19 @@ private fun ModuleCard(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = iconContainerColor,
-                modifier = Modifier.size(46.dp)
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(iconShape)
+                    .background(iconContainerColor),
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (icon == null) AppleMusicIcon(Modifier.size(46.dp)) else Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = iconColor,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
+                if (icon == null) AppleMusicIcon(Modifier.size(48.dp)) else Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconColor,
+                    modifier = Modifier.size(24.dp)
+                )
             }
 
             Spacer(Modifier.width(14.dp))
@@ -2140,45 +2303,59 @@ private fun ModuleCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(5.dp))
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (!pillTag.isNullOrBlank()) {
-                        SourceBadge(label = pillTag)
+                        SourceBadge(label = pillTag, accent = pillAccent)
                     }
                     Text(
                         text = versionTag,
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = GoogleSansRounded,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                     )
                 }
             }
 
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
-            )
+            Spacer(Modifier.width(8.dp))
+
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun SourceBadge(label: String) {
+private fun SourceBadge(label: String, accent: Boolean = false) {
     Surface(
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
+        shape = CircleShape,
+        color = if (accent) MaterialTheme.colorScheme.primaryContainer
+        else MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             fontFamily = GoogleSansRounded,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.SemiBold,
+            color = if (accent) MaterialTheme.colorScheme.onPrimaryContainer
+            else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
         )
     }
@@ -2232,7 +2409,7 @@ private fun <T> QualityOptionsSelector(
                     if (isSelected) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = "Selected",
+                            contentDescription = stringResource(R.string.ui_label_selected),
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
                         )
@@ -2256,7 +2433,7 @@ private fun MonochromeServersDialog(
     var text by remember(currentCustomInstances) { mutableStateOf(currentCustomInstances) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Monochrome Servers", fontFamily = GoogleSansRounded, fontWeight = FontWeight.Bold) },
+        title = { Text(stringResource(R.string.ui_label_monochrome_servers), fontFamily = GoogleSansRounded, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier
@@ -2265,14 +2442,14 @@ private fun MonochromeServersDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    "Add custom mirrors below, one URL per line. Built-in servers are included automatically.",
+                    stringResource(R.string.ui_label_add_custom_mirrors_below_one_url_per_line_built_in_servers_are_in),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
-                    label = { Text("Custom Mirror URLs") },
+                    label = { Text(stringResource(R.string.ui_label_custom_mirror_urls)) },
                     placeholder = { Text("https://my-mirror.example.com") },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2281,8 +2458,8 @@ private fun MonochromeServersDialog(
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(text.trim()) }) { Text("Save", fontWeight = FontWeight.Bold) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = { onSave(text.trim()) }) { Text(stringResource(R.string.ui_label_save), fontWeight = FontWeight.Bold) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ui_label_cancel)) } },
         shape = RoundedCornerShape(24.dp)
     )
 }
@@ -2297,25 +2474,25 @@ private fun PoolUrlSimpleDialog(
     var url by remember { mutableStateOf(currentUrl) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Source Pool Base URL", fontFamily = GoogleSansRounded, fontWeight = FontWeight.Bold) },
+        title = { Text(stringResource(R.string.ui_label_source_pool_base_url), fontFamily = GoogleSansRounded, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Effective fallback URL: $effectiveUrl",
+                    stringResource(R.string.ui_label_dynamic_effective_fallback_url_1_s, effectiveUrl),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("Custom Pool URL") },
+                    label = { Text(stringResource(R.string.ui_label_custom_pool_url)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(url.trim()) }) { Text("Save") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = { onSave(url.trim()) }) { Text(stringResource(R.string.ui_label_save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ui_label_cancel)) } },
         shape = RoundedCornerShape(24.dp)
     )
 }
@@ -2332,17 +2509,17 @@ private fun AppleTokensSimpleDialog(
     var dev by remember { mutableStateOf(devToken) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Apple Music Tokens", fontFamily = GoogleSansRounded, fontWeight = FontWeight.Bold) },
+        title = { Text(stringResource(R.string.ui_label_apple_music_tokens), fontFamily = GoogleSansRounded, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Enter your Apple Music user token. Leave the developer token blank to use the web player.",
+                    stringResource(R.string.ui_label_enter_your_apple_music_user_token_leave_the_developer_token_blank),
                     style = MaterialTheme.typography.bodySmall
                 )
                 OutlinedTextField(
                     value = media,
                     onValueChange = { media = it },
-                    label = { Text("Media User Token") },
+                    label = { Text(stringResource(R.string.ui_label_media_user_token)) },
                     visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -2350,7 +2527,7 @@ private fun AppleTokensSimpleDialog(
                 OutlinedTextField(
                     value = dev,
                     onValueChange = { dev = it },
-                    label = { Text("Developer Token (JWT)") },
+                    label = { Text(stringResource(R.string.ui_label_developer_token_jwt)) },
                     visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -2363,10 +2540,10 @@ private fun AppleTokensSimpleDialog(
                 enabled = !busy && media.isNotBlank()
             ) {
                 if (busy) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                else Text("Verify & Save")
+                else Text(stringResource(R.string.ui_label_verify_save))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ui_label_cancel)) } },
         shape = RoundedCornerShape(24.dp)
     )
 }

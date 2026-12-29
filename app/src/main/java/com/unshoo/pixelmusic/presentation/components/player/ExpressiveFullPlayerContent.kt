@@ -293,16 +293,6 @@ internal fun ExpressiveFullPlayerContent(
     
     val lyricsSearchUiState by playerViewModel.lyricsSearchUiState.collectAsStateWithLifecycle()
     val playerState by playerViewModel.stablePlayerState.collectAsStateWithLifecycle()
-    val lyricsLines = remember(playerState.lyrics) {
-        val lyrics = playerState.lyrics
-        if (lyrics != null) {
-            lyrics.synced?.map { it.line }?.filter { it.isNotBlank() }
-                ?: lyrics.plain?.filter { it.isNotBlank() }
-                ?: emptyList()
-        } else {
-            emptyList()
-        }
-    }
 
     // Single subscription — replaces 11 independent collectAsStateWithLifecycle calls.
     // distinctUntilChanged in the ViewModel ensures this only emits when something
@@ -1306,19 +1296,17 @@ internal fun ExpressiveFullPlayerContent(
             player = playerViewModel,
             isFavoriteProvider = isFavoriteProvider,
             onFavoriteToggle = onFavoriteToggle,
-            shareContent = {
-                val mediaIdClean = playbackAudioMetadata.mediaId?.removePrefix("youtube_")
-                val isMetadataForCurrentSong = mediaIdClean == null ||
-                    mediaIdClean == song.id.removePrefix("youtube_") ||
-                    mediaIdClean == song.youtubeId
+            shareContent = { closeShare ->
                 ShareCardContent(
-                    song = song,
+                    positionMs = remember(song.id) { playerViewModel.currentPlaybackPosition.value },
+                    playing = remember(song.id) { playerViewModel.stablePlayerState.value.isPlaying },
+                    onClose = closeShare,
+                    song = remember(song) {
+                        val duration = playerViewModel.stablePlayerState.value.totalDuration
+                        song.copy(duration = playerDisplayDuration(duration, song.duration))
+                    },
                     colorScheme = LocalMaterialTheme.current,
-                    lyricsLines = lyricsLines,
-                    formatTag = if (isMetadataForCurrentSong) playbackAudioMetadata.formatTag else null,
-                    playbackMimeType = if (isMetadataForCurrentSong) playbackAudioMetadata.mimeType else null,
-                    playbackSampleRate = if (isMetadataForCurrentSong) playbackAudioMetadata.sampleRate else null,
-                    playbackBitDepth = if (isMetadataForCurrentSong) playbackAudioMetadata.bitDepth else null,
+                    lyrics = playerState.lyrics,
                 )
             },
             onDismiss = { showSongInfoBottomSheet = false },
@@ -2067,7 +2055,7 @@ private fun SongMetadataDisplaySection(
             ) {
                 Icon(
                     imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = "Like",
+                    contentDescription = stringResource(R.string.ui_label_like),
                     tint = if (isFav) LocalMaterialTheme.current.primary else textColor,
                     modifier = Modifier
                         .size(30.dp)
@@ -2121,15 +2109,7 @@ private fun PlayerProgressBarSection(
     }
     val shouldRunRealtimeUpdates = allowRealtimeUpdates && isVisible
 
-    val reportedDuration = totalDurationValue.coerceAtLeast(0L)
-    val hintDuration = songDurationHintMs.coerceAtLeast(0L)
-    val displayDurationValue = when {
-        reportedDuration <= 0L && hintDuration <= 0L -> 0L
-        reportedDuration <= 0L -> hintDuration
-        hintDuration <= 0L -> reportedDuration
-        kotlin.math.abs(reportedDuration - hintDuration) <= 1500L -> reportedDuration
-        else -> minOf(reportedDuration, hintDuration)
-    }
+    val displayDurationValue = playerDisplayDuration(totalDurationValue, songDurationHintMs)
     val displayAudioMetaLabel = rememberPlayerAudioDetails(
         showAudioFileInfo, audioMimeType, audioBitrate, audioSampleRate, audioBitDepth, audioFormatTag
     )

@@ -16,6 +16,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -58,13 +59,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -84,10 +87,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unshoo.pixelmusic.presentation.components.SmartImage
+import com.unshoo.pixelmusic.presentation.components.SmartImageBuckets
+import com.unshoo.pixelmusic.presentation.components.SmartImageIntermediateBucket
+import com.unshoo.pixelmusic.presentation.components.SmartImageListBucket
+import com.unshoo.pixelmusic.presentation.components.cards.rememberSharedCardPaletteState
 import com.unshoo.pixelmusic.presentation.components.SmartImageCompactListTargetSize
 import com.unshoo.pixelmusic.presentation.components.SmartImageExploreCardTargetSize
 import com.unshoo.pixelmusic.presentation.components.bounceClick
 import com.unshoo.pixelmusic.presentation.components.cards.CardPlaybackState
+import com.unshoo.pixelmusic.presentation.components.cards.CardPalette
 import com.unshoo.pixelmusic.presentation.components.cards.MediaCardData
 import com.unshoo.pixelmusic.presentation.components.cards.MediaTrackRow
 import com.unshoo.pixelmusic.presentation.components.cards.SectionHeaderAction
@@ -98,7 +106,6 @@ import com.unshoo.pixelmusic.presentation.screens.podcast.PodcastCardColors
 import androidx.compose.ui.unit.lerp
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.unshoo.pixelmusic.data.preferences.AlbumArtPaletteStyle
-import com.unshoo.pixelmusic.presentation.utils.CardColorExtractor
 import com.unshoo.pixelmusic.ui.theme.ExpressiveSprings
 import com.unshoo.pixelmusic.ui.theme.GoogleSansRounded
 import com.unshoo.pixelmusic.ui.theme.LocalPixelMusicDarkTheme
@@ -196,40 +203,6 @@ private fun rememberExploreCardColors(artworkUrl: String?): PodcastCardColors {
     }
 }
 
-private const val MAX_PREFETCH_EXPLORE_COLORS = 12
-private const val PREFETCH_EXPLORE_DELAY_MS = 150L
-private const val PREFETCH_EXPLORE_BATCH_SIZE = 2
-
-/**
- * Lightly warms only uncached above-the-fold card ARGB colors (no HCT warm-up, no 96-URL flood)
- * after a brief delay so visible [SmartImage] loads are not starved on page entry.
- */
-suspend fun prefetchExploreCardColors(
-    context: android.content.Context,
-    artworkUrls: List<String>,
-) {
-    val pending = artworkUrls
-        .asSequence()
-        .filter { it.isNotBlank() }
-        .distinct()
-        .filter { CardColorExtractor.peekColorArgb(it) == null }
-        .take(MAX_PREFETCH_EXPLORE_COLORS)
-        .toList()
-    if (pending.isEmpty()) return
-
-    kotlinx.coroutines.delay(PREFETCH_EXPLORE_DELAY_MS)
-    val batches = pending.chunked(PREFETCH_EXPLORE_BATCH_SIZE)
-    for (batch in batches) {
-        kotlinx.coroutines.coroutineScope {
-            for (url in batch) {
-                launch {
-                    CardColorExtractor.extractColorArgb(context, url)
-                }
-            }
-        }
-    }
-}
-
 /** 0 at rest, 1 while the card is the player's current item: one animation drives every corner. */
 @Composable
 private fun rememberCurrentProgress(isCurrent: Boolean): Float =
@@ -319,18 +292,29 @@ private fun Artwork(
             Icon(Icons.Rounded.Album, contentDescription = null, tint = colors.content.copy(alpha = 0.6f))
         }
     } else {
-        SmartImage(
-            model = url,
-            contentDescription = title,
-            contentScale = ContentScale.Crop,
-            shape = shape,
-            targetSize = if (large) SmartImageExploreCardTargetSize else SmartImageCompactListTargetSize,
-            placeholderResId = 0,
-            errorResId = 0,
-            crossfadeDurationMillis = 0,
-            modifier = modifier,
-        )
+        ArtworkImage(url, title, shape, modifier, if (large) SmartImageExploreCardTargetSize else SmartImageCompactListTargetSize)
     }
+}
+
+@Composable
+private fun ArtworkImage(
+    url: String,
+    title: String,
+    shape: androidx.compose.ui.graphics.Shape,
+    modifier: Modifier,
+    targetSize: coil.size.Size,
+) {
+    SmartImage(
+        model = url,
+        contentDescription = title,
+        contentScale = ContentScale.Crop,
+        shape = shape,
+        targetSize = targetSize,
+        placeholderResId = 0,
+        errorResId = 0,
+        crossfadeDurationMillis = 0,
+        modifier = modifier,
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -391,11 +375,12 @@ internal fun ExploreStackTrackRow(
     palette: PodcastCardColors? = null,
 ) {
     val haptics = LocalHapticFeedback.current
-    val tinted = rememberExploreCardColors(item.artworkUrl)
     val scheme = MaterialTheme.colorScheme
     // Rows sit on one quiet surface so a page reads as a list, not a stack of coloured bars;
     // the row now playing takes its artwork colour.
-    val colors = palette ?: if (background != null || item.isCurrent) tinted else PodcastCardColors(
+    val colors = palette ?: if (background != null || item.isCurrent) {
+        rememberExploreCardColors(item.artworkUrl)
+    } else PodcastCardColors(
         scheme.surfaceContainer, scheme.onSurface, scheme.onSurfaceVariant, scheme.primary, scheme.onPrimary,
     )
     val pill = rowHeight / 2
@@ -454,7 +439,7 @@ internal fun ExploreStackTrackRow(
             ) {
                 Icon(
                     Icons.Rounded.MoreVert,
-                    contentDescription = "More options for ${item.title}",
+                    contentDescription = stringResource(R.string.ui_label_dynamic_more_options_for_1_s, item.title),
                     tint = colors.content,
                     modifier = Modifier.size(20.dp),
                 )
@@ -564,7 +549,7 @@ fun ExploreVinylMixCard(
                 ) {
                     Icon(
                         imageVector = if (item.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (item.isPlaying) "Pause ${item.title}" else "Play ${item.title}",
+                        contentDescription = stringResource(if (item.isPlaying) R.string.ui_label_dynamic_pause_1_s else R.string.ui_label_dynamic_play_1_s, item.title),
                         tint = colors.onAccent,
                         modifier = Modifier.size(22.dp),
                     )
@@ -641,9 +626,9 @@ private fun VinylDisc(
 /**
  * Material 3 Expressive multi-browse carousel for Albums, New releases, and From your library:
  * displays 2 equal full-size cards plus 1 narrow pill-shaped peeking card (48–56dp) using
- * official [HorizontalMultiBrowseCarousel] defaults (`rememberSplineBasedDecay()` + default
- * spring settle), draw-phase text fade on the pill edge, no `BoxWithConstraints` subcomposition,
- * no double clip, and zero shadows.
+ * [HorizontalMultiBrowseCarousel] with free-flowing `noSnapFlingBehavior()` (no snap jerk or
+ * slow spring creep after finger lift), draw-phase text fade on the pill edge, no
+ * `BoxWithConstraints` subcomposition, no double clip, and zero shadows.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -662,6 +647,13 @@ fun ExploreTintedTileRail(
     val availableWidth = (screenWidth() - 32.dp).coerceAtLeast(180.dp)
     val tileWidth = ((availableWidth - targetSmallWidth - itemSpacing * 2f) / 2f)
         .coerceIn(128.dp, 212.dp)
+    // Use the unmasked width once per shelf. Never change Coil keys as the pill grows.
+    val tilePx = with(density) { tileWidth.roundToPx() }
+    val artSize = when {
+        tilePx <= SmartImageBuckets.LIST_ROW_PX -> SmartImageListBucket
+        tilePx <= SmartImageBuckets.INTERMEDIATE_PX -> SmartImageIntermediateBucket
+        else -> SmartImageExploreCardTargetSize
+    }
     if (items.size <= 2) {
         Row(
             modifier = modifier
@@ -672,6 +664,7 @@ fun ExploreTintedTileRail(
             items.forEachIndexed { index, item ->
                 ExploreTintedTile(
                     item = item,
+                    artworkSize = artSize,
                     modifier = Modifier.width(tileWidth),
                     onLongClick = onItemLongClick?.let { { it(index) } },
                     onClick = { onItemClick(index) },
@@ -683,7 +676,8 @@ fun ExploreTintedTileRail(
     val pillMaskShape = remember { RoundedCornerShape(28.dp) }
     val tileHeight = tileWidth + maxOf(62.dp, (62f * density.fontScale).dp)
     val carouselState = rememberCarouselState { items.size }
-    val flingBehavior = CarouselDefaults.multiBrowseFlingBehavior(state = carouselState)
+    // Free spline deceleration without snap handoff jerk or slow spring creep after finger lift.
+    val flingBehavior = CarouselDefaults.noSnapFlingBehavior()
 
     HorizontalMultiBrowseCarousel(
         state = carouselState,
@@ -701,6 +695,7 @@ fun ExploreTintedTileRail(
         val item = items[index]
         ExploreTintedTile(
             item = item,
+            artworkSize = artSize,
             boundedHeight = true,
             applyOwnClip = false,
             modifier = Modifier
@@ -710,9 +705,13 @@ fun ExploreTintedTileRail(
                 .maskClip(pillMaskShape),
             textModifier = Modifier.graphicsLayer {
                 val info = carouselItemDrawInfo
-                val max = info.maxSize.coerceAtLeast(1f)
-                val fraction = ((info.size - max * 0.58f) / (max * 0.24f)).coerceIn(0f, 1f)
-                alpha = fraction
+                val width = info.size
+                val fullWidth = info.maxSize.coerceAtLeast(1f)
+                alpha = when {
+                    width >= fullWidth * 0.82f -> 1f
+                    width <= fullWidth * 0.58f -> 0f
+                    else -> (width / fullWidth - 0.58f) / 0.24f
+                }
             },
             onLongClick = onItemLongClick?.let { { it(index) } },
             onClick = { onItemClick(index) },
@@ -731,19 +730,24 @@ fun ExploreTintedTile(
     textModifier: Modifier = Modifier,
     boundedHeight: Boolean = false,
     applyOwnClip: Boolean = true,
+    artworkSize: coil.size.Size = SmartImageExploreCardTargetSize,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
-    val colors = rememberExploreCardColors(item.artworkUrl)
-    val t = rememberCurrentProgress(item.isCurrent)
-    val corner = lerp(26.dp, 30.dp, t)
-    val shape = if (item.isCurrent) RoundedCornerShape(corner) else ExploreCardShapes.Card26
-    val surfaceModifier = if (applyOwnClip) modifier.clip(shape) else modifier
+    val palette = rememberSharedCardPaletteState(item.artworkUrl, LocalExplorePaletteStyle.current)
+    val surfaceModifier = if (applyOwnClip) {
+        val progress = rememberCurrentProgressState(item.isCurrent)
+        modifier.graphicsLayer {
+            shape = if (progress.value == 0f) ExploreCardShapes.Card26
+                else RoundedCornerShape(lerp(26.dp, 30.dp, progress.value))
+            clip = true
+        }
+    } else modifier
 
     Column(
         modifier = surfaceModifier
-            .background(colors.container)
+            .drawBehind { drawRect(palette.value.container) }
             .bounceClick(
                 scaleDown = 0.97f,
                 onLongClick = onLongClick?.let { action ->
@@ -764,34 +768,12 @@ fun ExploreTintedTile(
             Modifier.fillMaxWidth().aspectRatio(1f)
         }
         Box(artworkBoxModifier) {
-            Artwork(
-                url = item.artworkUrl,
-                title = item.title,
-                shape = ExploreCardShapes.Zero,
-                colors = colors,
-                modifier = Modifier.fillMaxSize(),
-                large = true,
-            )
-            if (item.badge != null) {
-                Surface(
-                    shape = CircleShape,
-                    color = colors.accent,
-                    shadowElevation = 0.dp,
-                    tonalElevation = 0.dp,
-                    modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
-                ) {
-                    Text(
-                        item.badge,
-                        color = colors.onAccent,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 0.6.sp,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
-                }
+            val url = item.artworkUrl
+            if (!url.isNullOrBlank()) {
+                ArtworkImage(url, item.title, ExploreCardShapes.Zero, Modifier.fillMaxSize(), artworkSize)
             }
-            if (item.isCurrent) {
-                NowPlayingBadge(colors, Modifier.align(Alignment.TopEnd).padding(10.dp), isPlaying = item.isPlaying)
+            if (url.isNullOrBlank() || item.badge != null || item.isCurrent) {
+                TileOverlays(item, palette)
             }
         }
         Column(
@@ -801,7 +783,7 @@ fun ExploreTintedTile(
         ) {
             Text(
                 text = item.title,
-                color = colors.content,
+                color = ColorProducer { palette.value.content },
                 fontFamily = GoogleSansRounded,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 15.sp,
@@ -813,7 +795,7 @@ fun ExploreTintedTile(
             Spacer(Modifier.height(2.dp))
             Text(
                 text = item.subtitle.ifBlank { " " },
-                color = if (item.subtitle.isBlank()) Color.Transparent else colors.subContent,
+                color = ColorProducer { palette.value.subContent },
                 fontFamily = GoogleSansRounded,
                 fontWeight = FontWeight.Normal,
                 fontSize = 12.5.sp,
@@ -821,6 +803,39 @@ fun ExploreTintedTile(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+@Composable
+private fun BoxScope.TileOverlays(
+    item: ExploreCardItem,
+    palette: State<CardPalette>,
+) {
+    val p = palette.value
+    val colors = PodcastCardColors(p.container, p.content, p.subContent, p.accent, p.onAccent)
+    if (item.artworkUrl.isNullOrBlank()) {
+        Artwork(null, item.title, ExploreCardShapes.Zero, colors, Modifier.fillMaxSize())
+    }
+    if (item.badge != null) {
+        Surface(
+            shape = CircleShape,
+            color = colors.accent,
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
+        ) {
+            Text(
+                item.badge,
+                color = colors.onAccent,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.6.sp,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            )
+        }
+    }
+    if (item.isCurrent) {
+        NowPlayingBadge(colors, Modifier.align(Alignment.TopEnd).padding(10.dp), isPlaying = item.isPlaying)
     }
 }
 
@@ -923,7 +938,7 @@ fun ExploreSimilarShelfHeader(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Radio,
-                contentDescription = "Start $title radio",
+                contentDescription = stringResource(R.string.ui_label_dynamic_start_1_s_radio, title),
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -941,7 +956,7 @@ fun ExploreSimilarShelfHeader(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Shuffle,
-                contentDescription = "Shuffle $title",
+                contentDescription = stringResource(R.string.ui_label_dynamic_shuffle_1_s, title),
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -960,7 +975,7 @@ fun ExploreSimilarShelfHeader(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                    contentDescription = "See all in $title",
+                    contentDescription = stringResource(R.string.ui_label_dynamic_see_all_in_1_s, title),
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -1135,7 +1150,7 @@ private fun ExploreSimilarArtistCard(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Radio,
-                    contentDescription = "Radio for ${item.title}",
+                    contentDescription = stringResource(R.string.ui_label_dynamic_radio_for_1_s, item.title),
                     modifier = Modifier.size(17.dp),
                 )
             }
@@ -1153,7 +1168,7 @@ private fun ExploreSimilarArtistCard(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Shuffle,
-                    contentDescription = "Shuffle ${item.title}",
+                    contentDescription = stringResource(R.string.ui_label_dynamic_shuffle_1_s, item.title),
                     modifier = Modifier.size(17.dp),
                 )
             }
@@ -1222,7 +1237,8 @@ private fun ExploreSimilarMediaCard(
                         .size(34.dp)
                         .then(
                             if (item.isPlaying) {
-                                Modifier.semantics { contentDescription = "Pause ${item.title}" }
+                                val pauseDescription = stringResource(R.string.ui_label_dynamic_pause_1_s, item.title)
+                                Modifier.semantics { contentDescription = pauseDescription }
                             } else {
                                 Modifier
                             }
@@ -1237,7 +1253,7 @@ private fun ExploreSimilarMediaCard(
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Play ${item.title}",
+                            contentDescription = stringResource(R.string.ui_label_dynamic_play_1_s, item.title),
                             modifier = Modifier.size(19.dp),
                         )
                     }
@@ -1343,13 +1359,13 @@ fun ExploreShelfHeader(
 ) {
     val sharedAction = when (action) {
         is ExploreHeaderAction.PlayAll -> SectionHeaderAction.Label(
-            text = "Play all",
+            text = stringResource(R.string.ui_label_play_all),
             onClick = action.onClick,
             withPlayIcon = true,
         )
         is ExploreHeaderAction.SeeAll -> SectionHeaderAction.Arrow(
             onClick = action.onClick,
-            contentDescription = "See all in $title",
+            contentDescription = stringResource(R.string.ui_label_dynamic_see_all_in_1_s, title),
         )
         null -> null
     }
@@ -1433,7 +1449,7 @@ private fun ExplorePickCard(item: ExploreCardItem, modifier: Modifier, onLongCli
             ) {
                 Icon(
                     if (item.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (item.isPlaying) "Pause" else "Play",
+                    contentDescription = if (item.isPlaying) stringResource(R.string.ui_label_pause) else stringResource(R.string.ui_label_play),
                     tint = colors.container,
                     modifier = Modifier.size(22.dp),
                 )
@@ -1825,7 +1841,7 @@ private fun ExploreGroupedShowcaseCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Radio,
-                                contentDescription = "Radio for ${hero.title}",
+                                contentDescription = stringResource(R.string.ui_label_dynamic_radio_for_1_s, hero.title),
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -1845,7 +1861,7 @@ private fun ExploreGroupedShowcaseCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Shuffle,
-                                contentDescription = "Shuffle ${hero.title}",
+                                contentDescription = stringResource(R.string.ui_label_dynamic_shuffle_1_s, hero.title),
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -1970,7 +1986,7 @@ private fun ExploreGroupedShowcaseCard(
                                 modifier = Modifier.size(22.dp),
                             )
                             Text(
-                                text = "Shuffle all",
+                                text = stringResource(R.string.ui_label_shuffle_all),
                                 color = scheme.onTertiaryContainer,
                                 fontFamily = GoogleSansRounded,
                                 fontWeight = FontWeight.SemiBold,
@@ -2011,7 +2027,7 @@ private fun ExploreGroupedShowcaseCard(
                         horizontalAlignment = Alignment.Start,
                     ) {
                         Text(
-                            text = "Explore artist",
+                            text = stringResource(R.string.ui_label_explore_artist),
                             color = scheme.onSurface,
                             fontFamily = GoogleSansRounded,
                             fontWeight = FontWeight.SemiBold,
@@ -2019,7 +2035,7 @@ private fun ExploreGroupedShowcaseCard(
                         )
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            text = "Open profile & top tracks",
+                            text = stringResource(R.string.ui_label_open_profile_top_tracks),
                             color = scheme.onSurfaceVariant,
                             fontFamily = GoogleSansRounded,
                             fontSize = 12.5.sp,
@@ -2389,7 +2405,7 @@ private fun ExploreSquareCard(item: ExploreCardItem, artSize: Dp, onLongClick: (
                 } else {
                     Icon(
                         Icons.Rounded.PlayArrow,
-                        contentDescription = "Play",
+                        contentDescription = stringResource(R.string.ui_label_play),
                         tint = colors.onAccent,
                         modifier = Modifier.size(22.dp),
                     )
@@ -2463,7 +2479,7 @@ private fun ExploreVideoCard(item: ExploreCardItem, thumbWidth: Dp, onLongClick:
                     } else {
                         Icon(
                             Icons.Rounded.PlayArrow,
-                            contentDescription = "Play",
+                            contentDescription = stringResource(R.string.ui_label_play),
                             tint = colors.onAccent,
                             modifier = Modifier.size(20.dp),
                         )

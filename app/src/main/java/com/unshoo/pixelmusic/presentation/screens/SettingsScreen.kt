@@ -404,7 +404,7 @@ fun SettingsScreen(
                             modifier = Modifier.size(28.dp)
                         )
                         Text(
-                            text = "YouTube Music Account",
+                            text = stringResource(R.string.ui_label_youtube_music_account),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -476,7 +476,6 @@ fun SettingsScreen(
                         Surface(
                             onClick = {
                                 showAccountDialog = false
-                                settingsViewModel.logoutYoutube()
                                 navController.navigateSafely(Screen.YoutubeAuth.route)
                             },
                             shape = RoundedCornerShape(12.dp),
@@ -498,13 +497,13 @@ fun SettingsScreen(
                                 )
                                 Column {
                                     Text(
-                                        text = "Login to a new account",
+                                        text = stringResource(R.string.yt_manage),
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "Sign in with a different YouTube account",
+                                        text = stringResource(R.string.yt_switch_detail),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -536,13 +535,13 @@ fun SettingsScreen(
                                 )
                                 Column {
                                     Text(
-                                        text = "Log out",
+                                        text = stringResource(R.string.ui_label_log_out),
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.error
                                     )
                                     Text(
-                                        text = "Disconnect YouTube Music and clear cache",
+                                        text = stringResource(R.string.ui_label_disconnect_youtube_music_and_clear_cache),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -553,7 +552,7 @@ fun SettingsScreen(
                 },
                 confirmButton = {
                     TextButton(onClick = { showAccountDialog = false }) {
-                        Text("Close", fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.ui_label_close), fontWeight = FontWeight.Bold)
                     }
                 }
             )

@@ -339,8 +339,8 @@ object AppModule {
             // Separate I/O fetching from CPU bitmap decode/transform so slow network calls
             // or Telegram lookups can never starve decoding of cached/local covers.
             .fetcherDispatcher(Dispatchers.IO)
-            .decoderDispatcher(Dispatchers.Default.limitedParallelism(if (isLowRamDevice) 2 else 4))
-            .transformationDispatcher(Dispatchers.Default.limitedParallelism(if (isLowRamDevice) 1 else 2))
+            .decoderDispatcher(Dispatchers.Default.limitedParallelism(if (isLowEndDevice) 2 else 4))
+            .transformationDispatcher(Dispatchers.Default.limitedParallelism(if (isLowEndDevice) 1 else 2))
             .allowHardware(!isLowRamDevice)
             .allowRgb565(isLowRamDevice)
             // Disable global crossfade so list scrolling never allocates transition drawables;
@@ -518,17 +518,21 @@ object AppModule {
         
         return OkHttpClient.Builder()
             .connectionPool(connectionPool)
-            .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-            .writeTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
-            // Add User-Agent header (required by some APIs)
+            // Add default User-Agent header only when the caller didn't specify one
             .addInterceptor { chain ->
                 val originalRequest = chain.request()
-                val requestWithUserAgent = originalRequest.newBuilder()
-                    .header("User-Agent", "PixelMusic/1.0 (Android; Music Player)")
-                    .build()
-                chain.proceed(requestWithUserAgent)
+                val request = if (originalRequest.header("User-Agent").isNullOrBlank()) {
+                    originalRequest.newBuilder()
+                        .header("User-Agent", "PixelMusic/1.0 (Android; Music Player)")
+                        .build()
+                } else {
+                    originalRequest
+                }
+                chain.proceed(request)
             }
             .apply {
                 if (BuildConfig.DEBUG) {

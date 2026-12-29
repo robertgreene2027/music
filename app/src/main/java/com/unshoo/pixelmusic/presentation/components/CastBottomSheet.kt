@@ -91,7 +91,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
@@ -671,7 +670,6 @@ private fun CastSheetContent(
                         pagerState.animateScrollToPage(0)
                     }
                 },
-                transformOrigin = TransformOrigin(0f, 0.5f)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
@@ -681,7 +679,7 @@ private fun CastSheetContent(
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        "CONTROLS",
+                        stringResource(R.string.ui_label_controls),
                         fontFamily = GoogleSansRounded,
                         fontWeight = FontWeight.Bold
                     )
@@ -697,7 +695,6 @@ private fun CastSheetContent(
                         pagerState.animateScrollToPage(1)
                     }
                 },
-                transformOrigin = TransformOrigin(1f, 0.5f)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
@@ -707,7 +704,7 @@ private fun CastSheetContent(
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        "DEVICES",
+                        stringResource(R.string.ui_label_devices),
                         fontFamily = GoogleSansRounded,
                         fontWeight = FontWeight.Bold
                     )
@@ -870,7 +867,7 @@ private fun DeviceSectionHeader(
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
             Text(
-                text = if (hasDevices) "Tap to connect" else "No devices yet",
+                text = if (hasDevices) stringResource(R.string.ui_state_tap_to_connect) else stringResource(R.string.ui_state_no_devices_yet),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1505,8 +1502,8 @@ private fun CastSheetScanningPreview() {
         devices = emptyList(),
         activeDevice = ActiveDeviceUi(
             id = "phone",
-            title = "This phone",
-            subtitle = "Local playback",
+            title = stringResource(R.string.ui_label_this_phone),
+            subtitle = stringResource(R.string.ui_label_local_playback),
             isRemote = false,
             icon = Icons.Rounded.Headphones,
             isConnecting = false,
@@ -1563,8 +1560,8 @@ private fun CastSheetDevicesPreview() {
         devices = devices,
         activeDevice = ActiveDeviceUi(
             id = "2",
-            title = "Pixel Buds Pro",
-            subtitle = "Connected via Bluetooth",
+            title = stringResource(R.string.ui_label_pixel_buds_pro),
+            subtitle = stringResource(R.string.ui_label_connected_via_bluetooth),
             isRemote = true,
             icon = Icons.Rounded.Bluetooth,
             isConnecting = false,
@@ -1596,8 +1593,8 @@ private fun CastSheetWifiOffPreview() {
         devices = emptyList(),
         activeDevice = ActiveDeviceUi(
             id = "phone",
-            title = "This phone",
-            subtitle = "Local playback",
+            title = stringResource(R.string.ui_label_this_phone),
+            subtitle = stringResource(R.string.ui_label_local_playback),
             isRemote = false,
             icon = Icons.Rounded.Headphones,
             isConnecting = false,
