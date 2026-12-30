@@ -374,6 +374,9 @@ fun HomeScreen(
     var showStreamingProviderSheet by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
+    val wrappedPreview by remember(statsViewModel, context) {
+        statsViewModel.wrappedCard(context, home = true)
+    }.collectAsStateWithLifecycle(initialValue = null)
     val homeStatsOverview by statsViewModel.homeOverview.collectAsStateWithLifecycle()
     val homeLayout by remember(context) {
         com.unshoo.pixelmusic.data.preferences.HomeLayoutPreferences.configFlow(context)
@@ -402,6 +405,17 @@ fun HomeScreen(
     val recentlyAddedSongs by playerViewModel.recentlyAddedSongs.collectAsStateWithLifecycle()
     val mostPlayedArtistImages by statsViewModel.artistImages.collectAsStateWithLifecycle()
     val mostListenedScope = rememberCoroutineScope()
+    var rankingTab by rememberSaveable(homeLayout.mostListenedKind) {
+        mutableIntStateOf(homeLayout.mostListenedKind.ordinal)
+    }
+    val homeState = remember(navController) { navController.getBackStackEntry(Screen.Home.route).savedStateHandle }
+    val returnedTab by homeState.getStateFlow<Int?>(RankingTabResult, null).collectAsStateWithLifecycle()
+    LaunchedEffect(returnedTab) {
+        returnedTab?.let {
+            rankingTab = it
+            homeState[RankingTabResult] = null
+        }
+    }
     val quickPicksRaw by quickPicksViewModel.quickPicks.collectAsStateWithLifecycle()
     val quickPicks by produceState(
         initialValue = if (isEffectivelyOnline) quickPicksRaw else emptyList(),
@@ -821,7 +835,8 @@ fun HomeScreen(
                                                         summary = overview,
                                                         onSeeAllClick = { navController.navigateSafely(Screen.Stats.route) },
                                                         artistImages = mostPlayedArtistImages,
-                                                        initialTab = homeLayout.mostListenedKind.ordinal,
+                                                        tab = rankingTab,
+                                                        onTabChange = { rankingTab = it },
                                                         rangeLabel = mostListenedRangeLabel,
                                                         onSongClick = { songId, topIds ->
                                                             mostListenedScope.launch {
@@ -859,6 +874,14 @@ fun HomeScreen(
                                                 }
                                             }
                                         }
+                                    }
+                                    com.unshoo.pixelmusic.data.preferences.HomeSectionId.WRAPPED -> {
+                                        wrappedPreview?.let { preview -> item(key = "wrapped_entry") {
+                                            com.unshoo.pixelmusic.presentation.screens.wrapped.WrappedHomeCard(
+                                                preview, onClick = { navController.navigateSafely(Screen.WrappedHub.route) },
+                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                            )
+                                        } }
                                     }
                                     com.unshoo.pixelmusic.data.preferences.HomeSectionId.LISTENING_STATS -> {
                                         if (homeStatsOverview != null) {

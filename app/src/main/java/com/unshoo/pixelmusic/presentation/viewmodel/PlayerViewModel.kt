@@ -530,16 +530,13 @@ class PlayerViewModel @Inject constructor(
         val currentUriClean = currentSong?.albumArtUriString?.substringBefore('?')
         val updatedUriClean = updatedArtUri.substringBefore('?')
 
-        // BUGFIX (blurred cover): this used to return early whenever the YouTube Music cover
-        // existed on disk — but that is exactly the case where it arrived AFTER a fallback image
-        // was already shown, so the UI kept the low-res Telegram cover. Now: the YT Music cover
-        // gets exactly one swap-in (its own one-shot key); other upgrades (TDLib thumbnail) are
-        // ignored once the YT cover exists, so the art changes at most once and never flickers.
+        // Let a freshly resolved online cover (Deezer / JioSaavn / YTM) swap in once over a
+        // fallback/thumbnail, and ignore subsequent TDLib thumbnail updates once it exists.
         val artKey = updatedUriClean.removePrefix("telegram_art://").replace('/', '_')
-        val hasYtmCover = userPreferencesRepository.telegramUseOnlineAlbumArtFlow.first() &&
-            java.io.File(context.cacheDir, "telegram_ytm_art_${artKey}.jpg").let { it.exists() && it.length() > 0 }
-        val refreshKey = if (hasYtmCover) "ytm:$updatedUriClean" else updatedUriClean
-        if (!force && !hasYtmCover && refreshedTelegramArt.contains("ytm:$updatedUriClean")) return
+        val hasOnlineCover = userPreferencesRepository.telegramUseOnlineAlbumArtFlow.first() &&
+            com.unshoo.pixelmusic.data.image.TelegramCoilFetcher.hasOnlineCover(context.cacheDir, artKey)
+        val refreshKey = if (hasOnlineCover) "online:$updatedUriClean" else updatedUriClean
+        if (!force && !hasOnlineCover && refreshedTelegramArt.contains("online:$updatedUriClean")) return
         if (currentUriClean == updatedUriClean && (force || refreshedTelegramArt.add(refreshKey))) {
             Timber.d("PlayerViewModel: Embedded art updated for current song, forcing refresh")
             
@@ -548,7 +545,7 @@ class PlayerViewModel @Inject constructor(
             val baseUri = currentUriClean
             
             // Remove from Memory Cache
-            context.imageLoader.memoryCache?.keys?.forEach { key ->
+            context.imageLoader.memoryCache?.keys?.toList()?.forEach { key ->
                 if (key.toString().contains(baseUri)) {
                     context.imageLoader.memoryCache?.remove(key)
                 }
@@ -569,6 +566,14 @@ class PlayerViewModel @Inject constructor(
                 val playing = state.currentSong
                 if (playing?.id == currentSong.id) state.copy(currentSong = playing.copy(albumArtUriString = newUri))
                 else state
+            }
+            // Update the queue entry too so the full player's carousel reflects the new art immediately.
+            _playerUiState.update { state ->
+                if (state.currentPlaybackQueue.none { it.id == currentSong.id }) return@update state
+                val updatedQueue = state.currentPlaybackQueue.map { qSong ->
+                    if (qSong.id == currentSong.id) qSong.copy(albumArtUriString = newUri) else qSong
+                }.toPlaybackQueue()
+                state.copy(currentPlaybackQueue = updatedQueue)
             }
             themeStateHolder.extractAndGenerateColorScheme(newUri.toUri(), newUri, isPreload = false)
         }
@@ -1199,6 +1204,7 @@ class PlayerViewModel @Inject constructor(
 
     private var spotifyTrailingQueue: MutableList<InstantSpotifyQueueEntry> = mutableListOf()
     private var spotifyLookaheadJob: Job? = null
+    private var spotifyPrioritizedEntryId: String? = null
     private var spotifyQueueGeneration: Long = 0L
     private var spotifyQueueSourceName: String = ""
     private var spotifyExcludedIds: Set<String> = emptySet()
@@ -1207,6 +1213,8 @@ class PlayerViewModel @Inject constructor(
         spotifyQueueGeneration += 1L
         spotifyLookaheadJob?.cancel()
         spotifyLookaheadJob = null
+        spotifyPrioritizedEntryId?.let(::clearPreparingSongIfMatching)
+        spotifyPrioritizedEntryId = null
         if (spotifyTrailingQueue.isNotEmpty()) {
             val pendingIds = spotifyTrailingQueue.mapTo(hashSetOf()) { it.displaySong.id }
             _playerUiState.update { state ->
@@ -1306,11 +1314,18 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private suspend fun resolveSpotifyEntry(entry: InstantSpotifyQueueEntry): SingleTrackResolution {
+    private suspend fun resolveSpotifyEntry(
+        entry: InstantSpotifyQueueEntry,
+        spacing: com.unshoo.pixelmusic.data.spotify.YoutubeSearchSpacing =
+            com.unshoo.pixelmusic.data.spotify.YoutubeSearchSpacing.QUEUE_LOOKAHEAD,
+    ): SingleTrackResolution {
         if (entry.isResolved) return SingleTrackResolution.Resolved(entry.displaySong)
         return try {
             spotifyQueueSeedManager.resolveSingleTrack(
-                entry.mixTrack, excludeIds = spotifyExcludedIds, excludeVideoIds = spotifyExcludedIds,
+                entry.mixTrack,
+                excludeIds = spotifyExcludedIds,
+                excludeVideoIds = spotifyExcludedIds,
+                spacing = spacing,
             )
         } catch (e: CancellationException) {
             throw e
@@ -1320,26 +1335,88 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    private fun findLoadedSpotifyQueueIndex(song: Song): Int? {
+        val player = dualPlayerEngine.masterPlayer
+        for (i in 0 until player.mediaItemCount) {
+            val item = player.getMediaItemAt(i)
+            val title = item.mediaMetadata.title?.toString()
+            val artist = item.mediaMetadata.artist?.toString()
+            if (isSameSongId(item.mediaId, song.id) ||
+                (song.youtubeId != null && isSameSongId(item.mediaId, song.youtubeId)) ||
+                (title.equals(song.title, ignoreCase = true) && artist.equals(song.artist, ignoreCase = true))
+            ) {
+                return i
+            }
+        }
+        return null
+    }
+
     private fun playSpotifyQueueItemPrioritized(song: Song) {
         runOnMainImmediate {
-            val entry = spotifyTrailingQueue.firstOrNull { it.displaySong.id == song.id } ?: return@runOnMainImmediate
+            val entry = spotifyTrailingQueue.firstOrNull { it.displaySong.id == song.id }
+            if (entry == null) {
+                // Lookahead may have just promoted this row into ExoPlayer before the UI recomposed.
+                val controller = mediaController ?: return@runOnMainImmediate
+                val loadedIndex = findLoadedSpotifyQueueIndex(song) ?: return@runOnMainImmediate
+                val loadedItem = dualPlayerEngine.masterPlayer.getMediaItemAt(loadedIndex)
+                val target = resolveSongFromMediaItem(loadedItem) ?: song
+                spotifyQueueGeneration++
+                spotifyLookaheadJob?.cancel()
+                spotifyLookaheadJob = null
+                spotifyPrioritizedEntryId?.let(::clearPreparingSongIfMatching)
+                spotifyPrioritizedEntryId = null
+                beginDirectPlaybackRequest(clearSpotify = false)
+                if (dualPlayerEngine.isTransitionRunning()) dualPlayerEngine.cancelNext()
+                incrementSongScore(target)
+                directPlaybackApplyJob = playLoadedControllerItem(controller, loadedIndex, target)
+                return@runOnMainImmediate
+            }
+            // Repeated taps on the same pending row must not cancel the in-flight YouTube lookup.
+            if (spotifyPrioritizedEntryId == entry.displaySong.id && spotifyLookaheadJob?.isActive == true) {
+                return@runOnMainImmediate
+            }
+            spotifyPrioritizedEntryId?.let(::clearPreparingSongIfMatching)
             spotifyQueueGeneration++
             val gen = spotifyQueueGeneration
             spotifyLookaheadJob?.cancel()
+            spotifyPrioritizedEntryId = entry.displaySong.id
+            // Mark preparing immediately without triggering a throwaway palette decode on the placeholder art.
+            setPreparingSong(entry.displaySong.id)
             val queueName = spotifyQueueSourceName
             // Leave the actual player and queue intact until this exact selection is playable.
             spotifyLookaheadJob = viewModelScope.launch {
-                val result = resolveSpotifyEntry(entry)
+                val result = try {
+                    resolveSpotifyEntry(entry, spacing = com.unshoo.pixelmusic.data.spotify.YoutubeSearchSpacing.USER_TAP)
+                } finally {
+                    if (gen == spotifyQueueGeneration) {
+                        spotifyLookaheadJob = null
+                        spotifyPrioritizedEntryId = null
+                    }
+                }
                 if (gen != spotifyQueueGeneration) return@launch
-                spotifyLookaheadJob = null
                 val index = spotifyTrailingQueue.indexOf(entry)
                 if (index < 0) {
+                    clearPreparingSongIfMatching(entry.displaySong.id)
                     ensureSpotifyLookaheadResolved()
                     return@launch
                 }
                 if (result !is SingleTrackResolution.Resolved) {
-                    sendToast(if (result == SingleTrackResolution.BlockedByYoutubeCooldown)
-                        "YouTube search is paused right now" else "Could not find that track on YouTube")
+                    clearPreparingSongIfMatching(entry.displaySong.id)
+                    if (result == SingleTrackResolution.BlockedByYoutubeCooldown) {
+                        val blocked = spotifyTrailingQueue.filterNot { it.isResolved }.mapTo(hashSetOf()) { it.displaySong.id }
+                        spotifyTrailingQueue.removeAll { !it.isResolved }
+                        _playerUiState.update { state ->
+                            state.copy(currentPlaybackQueue = state.currentPlaybackQueue.filterNot { it.id in blocked }.toPlaybackQueue())
+                        }
+                        sendToast("YouTube search is paused right now")
+                    } else {
+                        spotifyTrailingQueue.removeAt(index)
+                        _playerUiState.update { state ->
+                            state.copy(currentPlaybackQueue = state.currentPlaybackQueue.removeSongById(entry.displaySong.id))
+                        }
+                        sendToast("Could not find that track on YouTube")
+                    }
+                    spotifyQueueSeedManager.setHasInstantQueue(spotifyTrailingQueue.isNotEmpty())
                     ensureSpotifyLookaheadResolved()
                     return@launch
                 }
@@ -4119,7 +4196,7 @@ class PlayerViewModel @Inject constructor(
         song: Song,
         queueName: String = "Current Context",
         playlistId: String? = null,
-        allowSpotifySeeding: Boolean = com.unshoo.pixelmusic.data.spotify.isSearchQueueName(queueName),
+        allowSpotifySeeding: Boolean = com.unshoo.pixelmusic.data.spotify.shouldSeedSpotifyForSingleSong(queueName, playlistId),
     ) {
         Log.i("ArchiveTuneBuilder", "playWithArchiveTuneQueueBuilder: starting for song '${song.title}' (${song.id})")
         val requestToken = beginDirectPlaybackRequest()
@@ -4182,7 +4259,11 @@ class PlayerViewModel @Inject constructor(
             val filterCoverAndLofi = runCatching { userPreferencesRepository.filterCoverAndLofiFlow.first() }.getOrDefault(true)
             val filterKeywords = runCatching { userPreferencesRepository.filterKeywordsFlow.first() }.getOrDefault(ContentFilterUtils.DEFAULT_FILTER_KEYWORDS)
 
-            if (allowSpotifySeeding && !isAlreadyPlaying) {
+            if (allowSpotifySeeding &&
+                !isAlreadyPlaying &&
+                connectivityStateHolder.isOnline.value &&
+                spotifyQueueSeedManager.isSeedingReady()
+            ) {
                 com.unshoo.pixelmusic.data.remote.youtube.AutoQueueManager.suppressRefill(15_000L)
                 val instantSpotify = try {
                     spotifyQueueSeedManager.fetchInstantQueue(
@@ -4219,7 +4300,13 @@ class PlayerViewModel @Inject constructor(
                     }
                     return@launch
                 }
+                Timber.d("ArchiveTuneBuilder: Spotify seed empty/unavailable for '%s' (queue=%s), falling back to YouTube", song.title, queueName)
                 com.unshoo.pixelmusic.data.remote.youtube.AutoQueueManager.clearRefillSuppression()
+            } else {
+                Timber.d(
+                    "ArchiveTuneBuilder: skipping Spotify seed for '%s' (queue=%s, allowed=%b, alreadyPlaying=%b, online=%b)",
+                    song.title, queueName, allowSpotifySeeding, isAlreadyPlaying, connectivityStateHolder.isOnline.value,
+                )
             }
 
             val videoId = resolveQuickPicksVideoId(song)
@@ -4393,11 +4480,11 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun playQueueItem(index: Int, song: Song) {
-        if (song.isSpotifyPending() || spotifyTrailingQueue.any { it.displaySong.id == song.id }) {
-            playSpotifyQueueItemPrioritized(song)
-            return
-        }
         runOnMainImmediate {
+            if (song.isSpotifyPending() || spotifyTrailingQueue.any { it.displaySong.id == song.id }) {
+                playSpotifyQueueItemPrioritized(song)
+                return@runOnMainImmediate
+            }
             val controller = mediaController ?: return@runOnMainImmediate
             val player = dualPlayerEngine.masterPlayer
             if (index !in 0 until player.mediaItemCount) return@runOnMainImmediate
@@ -4412,6 +4499,8 @@ class PlayerViewModel @Inject constructor(
                 spotifyQueueGeneration++
                 spotifyLookaheadJob?.cancel()
                 spotifyLookaheadJob = null
+                spotifyPrioritizedEntryId?.let(::clearPreparingSongIfMatching)
+                spotifyPrioritizedEntryId = null
                 beginDirectPlaybackRequest(clearSpotify = false)
             }
             if (dualPlayerEngine.isTransitionRunning()) dualPlayerEngine.cancelNext()
@@ -5266,6 +5355,20 @@ class PlayerViewModel @Inject constructor(
             return
         }
 
+        if (song != null && song.isTelegram) {
+            ensureTelegramPlaybackObserversStarted()
+            com.unshoo.pixelmusic.data.image.TelegramCoilFetcher.prioritize(song.albumArtUriString)
+            _playbackAudioMetadata.value = PlaybackAudioMetadata(
+                mediaId = mediaId,
+                mimeType = song.mimeType,
+                bitrate = song.bitrate?.takeIf { it > 0 },
+                sampleRate = song.sampleRate?.takeIf { it > 0 },
+                sourceName = "Telegram",
+                isConfirmed = false,
+            )
+            return
+        }
+
         if (localPlayback && song?.isLocal != true) {
             // The queue entry describes the online track. Wait for the actual file's format.
             _playbackAudioMetadata.value = PlaybackAudioMetadata(mediaId = mediaId, sourceName = LOCAL_STORAGE_SOURCE)
@@ -5401,10 +5504,91 @@ class PlayerViewModel @Inject constructor(
                     album = song.album.takeIf { it.isNotBlank() },
                     durationMs = song.duration.takeIf { it > 0L },
                 )
-                if (unifiedSourceId == UnifiedSourceId.JIOSAAVN) {
-                    com.unshoo.pixelmusic.data.remote.youtube.YoutubeHelper.selectedSaavnStream(context, request)
-                } else {
-                    LosslessStreamResolver.resolve(context, request, manualSource = unifiedSourceId)
+                when (unifiedSourceId) {
+                    UnifiedSourceId.JIOSAAVN ->
+                        com.unshoo.pixelmusic.data.remote.youtube.YoutubeHelper.selectedSaavnStream(context, request)
+                    UnifiedSourceId.LOCAL -> {
+                        val localPath = withContext(Dispatchers.IO) {
+                            val candidates = musicDao.getLocalAudioCandidates()
+                            val durationSec = song.duration.takeIf { it > 0L }?.let { (it / 1000L).toInt() }
+                            com.unshoo.pixelmusic.utils.LocalAudioDuplicateMatcher.findMatchingLocalSong(
+                                localSongs = candidates,
+                                title = song.title,
+                                artist = song.artist,
+                                durationSeconds = durationSec,
+                                allowLossless = true,
+                                context = context,
+                            )?.let { match ->
+                                com.unshoo.pixelmusic.utils.LocalAudioDuplicateMatcher.resolveLocalSongPath(context, match)
+                            }
+                        }
+                        localPath?.let { path ->
+                            val localUri = if (path.startsWith("content://") || path.startsWith("file://")) {
+                                path
+                            } else {
+                                Uri.fromFile(java.io.File(path)).toString()
+                            }
+                            LosslessStreamResolver.Result(
+                                mediaId = videoId,
+                                uri = localUri,
+                                mimeType = "audio/*",
+                                codecs = "",
+                                bitrate = 0,
+                                sampleRate = 0,
+                                bitDepth = null,
+                                contentLength = 0L,
+                                label = LOCAL_STORAGE_SOURCE,
+                                source = com.unshoo.pixelmusic.data.lossless.constants.AudioSourceType.LOCAL,
+                                providerDisplayName = LOCAL_STORAGE_SOURCE,
+                            )
+                        }
+                    }
+                    UnifiedSourceId.TELEGRAM -> {
+                        val tgSong = withContext(Dispatchers.IO) {
+                            val key = telegramAlternativeKey(song.title, song.artist)
+                            val tgSongs = musicRepository.getTelegramSongsOnce()
+                                .filter { it.contentUriString.startsWith("telegram://") }
+                            tgSongs.firstOrNull { key != null && telegramAlternativeKey(it.title, it.artist) == key }
+                                ?: tgSongs.firstOrNull {
+                                    com.unshoo.pixelmusic.utils.LocalAudioDuplicateMatcher.isSongMatch(
+                                        targetTitle = song.title,
+                                        targetArtist = song.artist,
+                                        targetDurationSeconds = song.duration.takeIf { d -> d > 0L }?.let { d -> (d / 1000L).toInt() },
+                                        candidateTitle = it.title,
+                                        candidateArtist = it.artist,
+                                        candidateDurationSeconds = it.duration.takeIf { d -> d > 0L }?.let { d -> (d / 1000L).toInt() },
+                                    )
+                                }
+                        }
+                        tgSong?.let { matched ->
+                            val base = item.buildUpon()
+                                .setUri(Uri.parse(matched.contentUriString))
+                                .setMimeType(matched.mimeType)
+                                .setDrmConfiguration(null)
+                                .setCustomCacheKey(null)
+                                .build()
+                            val resolvedItem = withContext(Dispatchers.IO) {
+                                runCatching { dualPlayerEngine.preResolveForPlayback(base) }.getOrDefault(base)
+                            }
+                            val resolvedUri = resolvedItem.localConfiguration?.uri?.toString()
+                            if (!resolvedUri.isNullOrBlank() && !resolvedUri.startsWith("telegram://")) {
+                                LosslessStreamResolver.Result(
+                                    mediaId = videoId,
+                                    uri = resolvedUri,
+                                    mimeType = matched.mimeType ?: "audio/*",
+                                    codecs = "",
+                                    bitrate = matched.bitrate ?: 0,
+                                    sampleRate = matched.sampleRate ?: 0,
+                                    bitDepth = null,
+                                    contentLength = 0L,
+                                    label = "Telegram",
+                                    source = com.unshoo.pixelmusic.data.lossless.constants.AudioSourceType.TELEGRAM,
+                                    providerDisplayName = "Telegram",
+                                )
+                            } else null
+                        }
+                    }
+                    else -> LosslessStreamResolver.resolve(context, request, manualSource = unifiedSourceId)
                 }
             } else null
             fun stillActive() = master === dualPlayerEngine.masterPlayer &&
@@ -5417,9 +5601,14 @@ class PlayerViewModel @Inject constructor(
             if (explicit) invalidatePrevious()
             item.localConfiguration?.uri?.toString()?.let { dualPlayerEngine.invalidateResolvedUri(it) }
             val replacement = if (selected != null) {
-                if (unifiedSourceId == UnifiedSourceId.JIOSAAVN) {
+                if (unifiedSourceId == UnifiedSourceId.JIOSAAVN ||
+                    unifiedSourceId == UnifiedSourceId.LOCAL ||
+                    unifiedSourceId == UnifiedSourceId.TELEGRAM
+                ) {
                     LosslessStreamResolver.setUnifiedSongSourceOverride(context, videoId, unifiedSourceId)
-                    LosslessStreamResolver.markUriFresh(selected.uri, 2 * 60 * 60 * 1000L)
+                    if (unifiedSourceId == UnifiedSourceId.JIOSAAVN) {
+                        LosslessStreamResolver.markUriFresh(selected.uri, 2 * 60 * 60 * 1000L)
+                    }
                 }
                 dualPlayerEngine.selectedStreamItem(item, selected)
             } else {
@@ -5524,7 +5713,14 @@ class PlayerViewModel @Inject constructor(
 
             val playingUri = resolvePlayingUri(player, mediaId)
             val playingUriString = playingUri?.toString().orEmpty()
-            val localPlayback = isLocalPlayback(playingUriString, offered?.uri)
+            val currentSong = playbackStateHolder.stablePlayerState.value.currentSong?.takeIf { it.id == mediaId }
+                ?: libraryStateHolder.allSongsById.value[mediaId]
+                ?: runCatching { player.currentMediaItem?.let(::resolveSongFromMediaItem) }.getOrNull()
+            val isTelegramPlayback = currentSong?.isTelegram == true ||
+                playingUriString.startsWith("telegram://") ||
+                (playingUriString.contains("127.0.0.1") && playingUriString.contains("/stream/")) ||
+                playingUriString.contains("/tdlib_files/")
+            val localPlayback = !isTelegramPlayback && isLocalPlayback(playingUriString, offered?.uri)
             val isSaavnUri = playingUriString.contains("saavncdn.com") || playingUriString.contains("jiosaavn.com")
             if (!localPlayback && isSaavnUri) {
                 _playbackAudioMetadata.value = PlaybackAudioMetadata(
@@ -5572,8 +5768,10 @@ class PlayerViewModel @Inject constructor(
                     channelCount = selectedAudioFormat.channelCount.takeIf { it > 0 },
                     bitDepth = extractBitDepthFromPcmEncoding(selectedAudioFormat.pcmEncoding),
                 ),
-                offered = youtubeOffer(cleanMediaId, playingUriString) ?: offered?.toOfferedStream(),
-                previous = previous,
+                offered = if (isTelegramPlayback) null else youtubeOffer(cleanMediaId, playingUriString) ?: offered?.toOfferedStream(),
+                previous = if (isTelegramPlayback) {
+                    previous?.copy(sourceName = "Telegram") ?: PlaybackAudioMetadata(mediaId = mediaId, sourceName = "Telegram")
+                } else previous,
                 localPlayback = localPlayback,
             )
 

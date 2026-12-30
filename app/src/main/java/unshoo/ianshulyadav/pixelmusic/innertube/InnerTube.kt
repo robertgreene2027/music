@@ -245,7 +245,6 @@ class InnerTube {
         setLogin: Boolean = false,
         authState: PlaybackAuthState = currentAuthState(),
         forceAnonymous: Boolean = false,
-        includeVisitorData: Boolean = !forceAnonymous,
         requestLocale: YouTubeLocale = locale,
     ) {
         val web = client.clientName == "WEB" && client.loginSupported
@@ -259,7 +258,7 @@ class InnerTube {
             append("X-YouTube-Client-Version", client.clientVersion)
             append("X-Origin", requestOrigin)
             append("Referer", requestReferer)
-            if (includeVisitorData) {
+            if (!forceAnonymous) {
                 authState.visitorData?.let { append("X-Goog-Visitor-Id", it) }
             }
             if (setLogin && client.loginSupported) {
@@ -343,13 +342,8 @@ class InnerTube {
                     delay(300L)
                     continue
                 }
-                // Only retry 429 Too Many Requests
-                if (e.response.status != HttpStatusCode.TooManyRequests) throw e
-                lastException = e
-                attempt++
-                if (attempt >= maxAttempts) throw e
-                delay(currentDelay)
-                currentDelay = (currentDelay * factor).toLong()
+                // A 429 must reach the caller immediately so it can honor Retry-After.
+                throw e
             }
         }
         throw lastException ?: IOException("withRetry exhausted all $maxAttempts attempts")
@@ -362,8 +356,7 @@ class InnerTube {
         continuation: String? = null,
         requestLocale: YouTubeLocale = locale,
         forceAnonymous: Boolean = false,
-        includeVisitorData: Boolean = !forceAnonymous,
-    ) = withRetry {
+    ) = withRetry(maxAttempts = 1) {
         val login = !forceAnonymous && useLoginForBrowse
         val auth = currentAuthState().forLocale(requestLocale)
         try {
@@ -375,7 +368,6 @@ class InnerTube {
                 requestLocale = requestLocale,
                 login = login,
                 forceAnonymous = forceAnonymous,
-                includeVisitorData = includeVisitorData,
                 auth = auth,
             )
         } catch (failure: ClientRequestException) {
@@ -394,7 +386,6 @@ class InnerTube {
                 requestLocale = requestLocale,
                 login = false,
                 forceAnonymous = true,
-                includeVisitorData = includeVisitorData,
                 auth = auth,
             )
         }
@@ -408,7 +399,6 @@ class InnerTube {
         requestLocale: YouTubeLocale,
         login: Boolean,
         forceAnonymous: Boolean,
-        includeVisitorData: Boolean,
         auth: PlaybackAuthState,
     ) = httpClient.post("search") {
         ytClient(
@@ -416,14 +406,13 @@ class InnerTube {
             setLogin = login,
             authState = auth,
             forceAnonymous = forceAnonymous,
-            includeVisitorData = includeVisitorData,
             requestLocale = requestLocale,
         )
         setBody(
             SearchBody(
                 context = client.toContext(
                     requestLocale,
-                    auth.visitorData.takeIf { includeVisitorData },
+                    auth.visitorData.takeUnless { forceAnonymous },
                     auth.pageId.takeIf { login },
                 ),
                 query = query,
