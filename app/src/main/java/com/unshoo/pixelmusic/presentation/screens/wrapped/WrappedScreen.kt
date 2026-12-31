@@ -8,6 +8,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -102,9 +103,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -325,6 +324,7 @@ private fun WrappedStory(
     val slides = remember(data, preferences.hidden) { data.slides.filter { it.name !in preferences.hidden } }
     var index by rememberSaveable { mutableIntStateOf(0) }
     var holding by remember { mutableStateOf(false) }
+    var shareStyles by rememberSaveable(data.period) { mutableStateOf(IntArray(WrappedCardType.entries.size)) }
     var shareOpen by rememberSaveable { mutableStateOf(false) }
     var soundOn by rememberSaveable(preferences.music) { mutableStateOf(preferences.music) }
     var replayToken by remember { mutableIntStateOf(0) }
@@ -335,24 +335,16 @@ private fun WrappedStory(
     val wrappedPlayer = rememberWrappedAudioPlayer()
     val currentSongId = wrappedPlayer.currentSong?.id
     var picked by remember { mutableStateOf<List<Song>?>(null) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, soundOn) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_STOP -> wrappedPlayer.pause()
-                Lifecycle.Event.ON_START -> if (soundOn && wrappedPlayer.currentSong != null) wrappedPlayer.resume()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    val shareVisibility = remember { MutableTransitionState(false) }
+    shareVisibility.targetState = shareOpen
+    val sharing = shareOpen || shareVisibility.currentState || !shareVisibility.isIdle
+    val audioScope = rememberCoroutineScope()
 
     BackHandler(enabled = shareOpen) { shareOpen = false }
 
     // ---- auto-advancing progress
     var progress by remember(index, replayToken) { mutableFloatStateOf(0f) }
-    val paused = holding || shareOpen || !preferences.advance
+    val paused = holding || sharing || !preferences.advance
     LaunchedEffect(index, paused, replayToken) {
         if (paused || index == slides.lastIndex) {
             if (index == slides.lastIndex) progress = 1f
@@ -386,14 +378,18 @@ private fun WrappedStory(
 
     // ---- soundtrack: each slide plays its own song, unless you tapped one to play
     LaunchedEffect(slide) { picked = null }
-    LaunchedEffect(soundOn, picked, slide) {
-        if (!soundOn) {
-            wrappedPlayer.pause()
-            return@LaunchedEffect
+    // Sharing removes the playback effect entirely, including while returning from Android's chooser.
+    if (soundOn && !sharing) {
+        LifecycleStartEffect(wrappedPlayer, picked, slide) {
+            val playback = audioScope.launch {
+                wrappedPlayer.play(picked ?: viewModel.soundtrackFor(slide))
+                slides.getOrNull(index + 1)?.let { wrappedPlayer.prefetch(viewModel.soundtrackFor(it)) }
+            }
+            onStopOrDispose {
+                playback.cancel()
+                wrappedPlayer.pause()
+            }
         }
-        wrappedPlayer.play(picked ?: viewModel.soundtrackFor(slide))
-        // Get the next slide's song ready so it starts without a wait.
-        slides.getOrNull(index + 1)?.let { wrappedPlayer.prefetch(viewModel.soundtrackFor(it)) }
     }
 
     fun playInWrapped(songs: List<Song>) {
@@ -533,13 +529,15 @@ private fun WrappedStory(
         }
 
         AnimatedVisibility(
-            visible = shareOpen,
+            visibleState = shareVisibility,
             enter = fadeIn() + slideInVertically { it / 6 },
             exit = fadeOut() + slideOutVertically { it / 6 },
         ) {
             WrappedShareOverlay(
                 data = data,
                 initialCard = cardForSlide(slide),
+                styles = shareStyles,
+                onStylesChange = { shareStyles = it },
                 onDismiss = { shareOpen = false },
             )
         }
@@ -1357,7 +1355,7 @@ private fun BoxScope.GenresSlide(data: WrappedData, palette: SlidePalette) {
 }
 
 /** The time of day a listener belongs to, from the busiest stretch of their day. */
-private enum class ListeningTime(val title: Int, val type: Int) {
+internal enum class ListeningTime(val title: Int, val type: Int) {
     SUNRISE(R.string.wrapped_clock_sunrise, R.string.wrapped_clock_sunrise_type),
     MORNING(R.string.wrapped_clock_morning, R.string.wrapped_clock_morning_type),
     AFTERNOON(R.string.wrapped_clock_afternoon, R.string.wrapped_clock_afternoon_type),
@@ -1370,7 +1368,7 @@ private enum class ListeningTime(val title: Int, val type: Int) {
  * The listener type, from the part of the day with the most listening (the same split the
  * slide shows), narrowed by which half of that part was busier.
  */
-private fun listeningTimeOf(hourly: List<Long>): ListeningTime {
+internal fun listeningTimeOf(hourly: List<Long>): ListeningTime {
     fun sum(hours: IntRange) = hours.sumOf { hourly.getOrElse(it % 24) { 0L } }
     val morning = sum(5..11)
     val afternoon = sum(12..16)
@@ -1385,7 +1383,7 @@ private fun listeningTimeOf(hourly: List<Long>): ListeningTime {
 }
 
 /** Share of listening per part of the day: morning 5–12, afternoon 12–17, evening 17–21, night 21–5. */
-private fun dayParts(hourly: List<Long>): List<Pair<Int, Float>> {
+internal fun dayParts(hourly: List<Long>): List<Pair<Int, Float>> {
     val total = hourly.sum().coerceAtLeast(1L).toFloat()
     fun share(hours: IntRange) = hours.sumOf { hourly.getOrElse(it % 24) { 0L } } * 100f / total
     return listOf(

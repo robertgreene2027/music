@@ -3,6 +3,7 @@ package com.unshoo.pixelmusic.presentation.components
 import com.unshoo.pixelmusic.presentation.components.player.OptionPage
 import com.unshoo.pixelmusic.presentation.components.player.animateHeightTo
 import com.unshoo.pixelmusic.presentation.components.player.visibleDuringEntry
+import com.unshoo.pixelmusic.presentation.screens.computeLibraryTabScrollOffset
 import com.unshoo.pixelmusic.presentation.screens.libraryHighlightIndex
 import com.unshoo.pixelmusic.utils.YouTubeIdUtils
 import org.junit.Assert.assertEquals
@@ -39,6 +40,11 @@ class PlayerNavigationMotionTest {
             assertEquals(page, libraryHighlightIndex(page, 5, dragging = true, tapTarget = 5))
             assertEquals(5, libraryHighlightIndex(page, 5, dragging = false, tapTarget = null))
         }
+    }
+
+    @Test fun libraryTabScrollOffsetSupportsLtrAndRtl() {
+        assertEquals(0f, computeLibraryTabScrollOffset(200f, 400f, 800f, isRtl = false), 0.01f)
+        assertEquals(400f, computeLibraryTabScrollOffset(200f, 400f, 800f, isRtl = true), 0.01f)
     }
 
     @Test fun playlistAndShareBothExpandBeyondTheMenu() {

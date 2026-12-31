@@ -750,6 +750,10 @@ fun ExploreTintedTile(
                 else RoundedCornerShape(lerp(26.dp, 30.dp, progress.value))
             clip = true
             shadowElevation = cardShadowPx
+            if (cardShadowPx > 0f) {
+                ambientShadowColor = com.unshoo.pixelmusic.ui.theme.SoftAmbientColor
+                spotShadowColor = com.unshoo.pixelmusic.ui.theme.SoftSpotColor
+            }
         }
     } else modifier
 
@@ -1021,7 +1025,7 @@ fun ExploreMixedRail(
     LazyRow(
         modifier = modifier.padding(top = 12.dp),
         contentPadding = if (shadowsEnabled) {
-            PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 4.dp)
+            PaddingValues(start = 16.dp, end = 16.dp, top = 1.dp, bottom = 2.dp)
         } else {
             RailPadding
         },
@@ -1503,7 +1507,7 @@ fun ExploreArtistShowcaseRail(
     ) {
         itemsIndexed(
             items,
-            key = { _, it -> "artist_showcase_${it.artist.key}" },
+            key = { index, it -> "artist_showcase_${it.artist.key}_$index" },
             contentType = { _, _ -> "artist_showcase" },
         ) { artistIndex, entry ->
             ExploreGroupedShowcaseCard(
@@ -1547,7 +1551,7 @@ fun ExploreArtistFeatureRail(
     LazyRow(
         modifier = modifier.padding(top = 12.dp),
         contentPadding = if (shadowsEnabled) {
-            PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 4.dp)
+            PaddingValues(start = 16.dp, end = 16.dp, top = 1.dp, bottom = 2.dp)
         } else {
             RailPadding
         },

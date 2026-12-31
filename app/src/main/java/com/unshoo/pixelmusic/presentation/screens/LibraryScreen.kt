@@ -808,45 +808,36 @@ fun LibraryScreen(
                 LaunchedEffect(dragging) {
                     if (dragging) tapTargetIndex = null
                 }
-                val highlighted = libraryHighlightIndex(
-                    current = currentTabIndex,
-                    target = resolveTabIndex(pagerState.targetPage, tabCount, isCompactNavigation),
-                    dragging = dragging,
-                    tapTarget = tapTargetIndex,
-                ).coerceIn(0, tabCount - 1)
-                PrimaryScrollableTabRow(
-                    modifier = tabRowModifier,
-                    selectedTabIndex = highlighted,
-                    containerColor = Color.Transparent,
-                    edgePadding = 12.dp,
-                    indicator = {},
-                    divider = {}
-                ) {
-                    tabTitles.forEachIndexed { index, rawId ->
-                        val tabId = rawId.toLibraryTabIdOrNull() ?: LibraryTabId.SONGS
-                        val onTabSelected = remember(index, selectLibraryTab) {
-                            { selectLibraryTab(index) }
-                        }
-                        LibraryTabPill(
-                            selected = index == highlighted,
-                            label = stringResource(tabId.titleRes),
-                            reducedMotion = reducedMotion,
-                            onClick = onTabSelected,
-                        )
-                    }
-                    TabAnimation(
-                        index = -1,
-                        title = stringResource(R.string.presentation_batch_d_edit_library_tabs_cd),
-                        selectedIndex = currentTabIndex,
-                        onClick = { showReorderTabsSheet = true }
-                    ) {
-                        Icon(
-                            Icons.Default.Edit,
-                            contentDescription = stringResource(R.string.presentation_batch_d_reorder_tabs_cd),
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
-                        )
-                    }
+                val tabLabels = tabTitles.map { rawId ->
+                    val tabId = rawId.toLibraryTabIdOrNull() ?: LibraryTabId.SONGS
+                    stringResource(tabId.titleRes)
                 }
+                LibraryTabRow(
+                    labels = tabLabels,
+                    pagerState = pagerState,
+                    dragging = dragging,
+                    tapTargetIndex = tapTargetIndex,
+                    reducedMotion = reducedMotion,
+                    onTabSelected = selectLibraryTab,
+                    modifier = tabRowModifier,
+                    trailingContent = {
+                        FilledIconButton(
+                            onClick = { showReorderTabsSheet = true },
+                            shapes = IconButtonDefaults.shapes(),
+                            modifier = Modifier.size(ButtonDefaults.MinHeight),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                contentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+                            ),
+                        ) {
+                            Icon(
+                                Icons.Default.Edit,
+                                contentDescription = stringResource(R.string.presentation_batch_d_reorder_tabs_cd),
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+                            )
+                        }
+                    },
+                )
     }
 
 
@@ -911,6 +902,7 @@ fun LibraryScreen(
                     actions = {
 
                         FilledIconButton(
+                            shapes = IconButtonDefaults.shapes(),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer
@@ -925,6 +917,7 @@ fun LibraryScreen(
                             )
                         }
                         FilledIconButton(
+                            shapes = IconButtonDefaults.shapes(),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer
@@ -940,6 +933,7 @@ fun LibraryScreen(
                         }
                         FilledIconButton(
                             modifier = Modifier.padding(end = 14.dp),
+                            shapes = IconButtonDefaults.shapes(),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -960,7 +954,7 @@ fun LibraryScreen(
                     )
                 )
                 if (!isCompactNavigation) {
-                    if (!isLandscapeHeader) libraryTabRow(Modifier)
+                    if (!isLandscapeHeader) libraryTabRow(Modifier.fillMaxWidth())
                 } else {
                     CompactLibraryPagerIndicator(
                         currentIndex = currentTabIndex,
@@ -1022,7 +1016,24 @@ fun LibraryScreen(
                         val playlistUiState by playlistViewModel.uiState.collectAsStateWithLifecycle()
                         var playlistSource by rememberSaveable { mutableStateOf("ALL") }
                         var likedSource by rememberSaveable { mutableStateOf("ALL") }
-                        val spotifyLikes = if (currentTab == LibraryTabId.LIKED &&
+                        val likedTabIndex = remember(tabTitles) {
+                            tabTitles.indexOfFirst { it.toLibraryTabIdOrNull() == LibraryTabId.LIKED }
+                        }
+                        val keepLikedSongsWarm by remember(pagerState, tabCount, isCompactNavigation, likedTabIndex) {
+                            derivedStateOf {
+                                if (likedTabIndex < 0) return@derivedStateOf false
+                                val current = currentTabIndex
+                                val target = resolveTabIndex(pagerState.targetPage, tabCount, isCompactNavigation)
+                                val tapped = tapTargetIndex
+                                val currentDist = abs(current - likedTabIndex)
+                                val targetDist = abs(target - likedTabIndex)
+                                currentDist <= 1 ||
+                                    targetDist <= 1 ||
+                                    tapped == likedTabIndex ||
+                                    (isCompactNavigation && (currentDist == tabCount - 1 || targetDist == tabCount - 1))
+                            }
+                        }
+                        val spotifyLikes = if (keepLikedSongsWarm &&
                             (likedSource == "ALL" || likedSource == "SPOTIFY")
                         ) {
                             playlistUiState.playlists.firstOrNull { it.id == "spotify_liked_songs" }?.songIds.orEmpty()
@@ -1035,7 +1046,7 @@ fun LibraryScreen(
                             "TELEGRAM" -> "Telegram Liked Songs"
                             else -> "Liked Songs"
                         }
-                        val likedSongs = if (currentTab == LibraryTabId.LIKED) {
+                        val likedSongs = if (keepLikedSongsWarm) {
                             androidx.compose.runtime.key(likedSource) {
                                 val sourceFlow = remember(likedSource, likedSort, spotifyLikes) {
                                     libraryViewModel.sourceFavorites(likedSource, likedSort, spotifyLikes)
@@ -2483,9 +2494,7 @@ private fun ImportPlaylistProgressOverlay(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f)
             ),
             elevation = CardDefaults.cardElevation(
-                defaultElevation = com.unshoo.pixelmusic.ui.theme.rememberMinimalShadow(
-                    com.unshoo.pixelmusic.ui.theme.MinimalShadows.Overlay
-                )
+                defaultElevation = 0.dp
             )
         ) {
             Column(
@@ -3054,9 +3063,7 @@ fun LibraryNavigationPill(
                     bottomEnd = innerRadius
                 ),
                 tonalElevation = 8.dp,
-                shadowElevation = com.unshoo.pixelmusic.ui.theme.rememberMinimalShadow(
-                    com.unshoo.pixelmusic.ui.theme.MinimalShadows.Card
-                ),
+                shadowElevation = 0.dp,
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier
                     .width(animatedTitleWidth)
@@ -3152,9 +3159,7 @@ fun LibraryNavigationPill(
                     bottomEnd = pillRadius
                 ),
                 tonalElevation = 8.dp,
-                shadowElevation = com.unshoo.pixelmusic.ui.theme.rememberMinimalShadow(
-                    com.unshoo.pixelmusic.ui.theme.MinimalShadows.Card
-                ),
+                shadowElevation = 0.dp,
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier
                     .height(pillHeight)
@@ -3331,9 +3336,7 @@ private fun LibraryTabGridItem(
         shape = shape,
         color = containerColor,
         tonalElevation = if (isSelected) 6.dp else 2.dp,
-        shadowElevation = com.unshoo.pixelmusic.ui.theme.rememberMinimalShadow(
-            com.unshoo.pixelmusic.ui.theme.MinimalShadows.Subtle
-        )
+        shadowElevation = 0.dp
     ) {
         Column(
             modifier = Modifier
@@ -3762,9 +3765,7 @@ fun FolderPlaylistItem(folder: MusicFolder, onClick: () -> Unit) {
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
         elevation = CardDefaults.cardElevation(
-            defaultElevation = com.unshoo.pixelmusic.ui.theme.rememberMinimalShadow(
-                com.unshoo.pixelmusic.ui.theme.MinimalShadows.Subtle
-            )
+            defaultElevation = 0.dp
         )
     ) {
         Row(
@@ -3819,9 +3820,7 @@ fun FolderListItem(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
         elevation = CardDefaults.cardElevation(
-            defaultElevation = com.unshoo.pixelmusic.ui.theme.rememberMinimalShadow(
-                com.unshoo.pixelmusic.ui.theme.MinimalShadows.Subtle
-            )
+            defaultElevation = 0.dp
         )
     ) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -4037,9 +4036,7 @@ fun AlbumGridItemRedesigned(
             shape = cardShape,
             colors = CardDefaults.cardColors(containerColor = gradientBaseColor),
             elevation = CardDefaults.cardElevation(
-                defaultElevation = com.unshoo.pixelmusic.ui.theme.rememberMinimalShadow(
-                    com.unshoo.pixelmusic.ui.theme.MinimalShadows.Subtle
-                )
+                defaultElevation = 0.dp
             )
         ) {
             Box {
@@ -4142,9 +4139,7 @@ fun ArtistListItem(artist: Artist, onClick: () -> Unit, isLoading: Boolean = fal
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
         elevation = CardDefaults.cardElevation(
-            defaultElevation = com.unshoo.pixelmusic.ui.theme.rememberMinimalShadow(
-                com.unshoo.pixelmusic.ui.theme.MinimalShadows.Subtle
-            )
+            defaultElevation = 0.dp
         )
     ) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -4313,9 +4308,7 @@ fun AlbumListItem(
             shape = cardShape,
             colors = CardDefaults.cardColors(containerColor = gradientBaseColor),
             elevation = CardDefaults.cardElevation(
-                defaultElevation = com.unshoo.pixelmusic.ui.theme.rememberMinimalShadow(
-                    com.unshoo.pixelmusic.ui.theme.MinimalShadows.Subtle
-                )
+                defaultElevation = 0.dp
             )
         ) {
             Box(modifier = Modifier.fillMaxSize()) {

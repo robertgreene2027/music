@@ -777,6 +777,20 @@ class PlayerViewModel @Inject constructor(
             initialValue = false
         )
 
+    val navBarCollapseOnScroll: StateFlow<Boolean> = userPreferencesRepository.navBarCollapseOnScrollFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = true
+        )
+
+    val navBarAlwaysCollapsed: StateFlow<Boolean> = userPreferencesRepository.navBarAlwaysCollapsedFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = false
+        )
+
     val libraryNavigationMode: StateFlow<String> = userPreferencesRepository.libraryNavigationModeFlow
         .stateIn(
             scope = viewModelScope,
@@ -3406,7 +3420,9 @@ class PlayerViewModel @Inject constructor(
                 spotifyQueueSeedManager.fetchInstantQueue(
                     song = song,
                     trigger = com.unshoo.pixelmusic.data.spotify.SpotifySeedTrigger.START_MIX,
-                    excludedIds = userPreferencesRepository.notInterestedSongIdsFlow.first(),
+                    excludedIds = userPreferencesRepository.notInterestedSongIdsFlow.first() +
+                        AutoQueueManager.recentPlayedIdsSnapshot(),
+                    excludedSignatures = AutoQueueManager.recentPlayedSignaturesSnapshot(),
                     filterCoverAndLofi = filterCoverAndLofi,
                     filterKeywords = filterKeywords,
                 )
@@ -4269,7 +4285,9 @@ class PlayerViewModel @Inject constructor(
                     spotifyQueueSeedManager.fetchInstantQueue(
                         song = song,
                         trigger = com.unshoo.pixelmusic.data.spotify.SpotifySeedTrigger.EXPLICIT_SEARCH_PLAY,
-                        excludedIds = userPreferencesRepository.notInterestedSongIdsFlow.first(),
+                        excludedIds = userPreferencesRepository.notInterestedSongIdsFlow.first() +
+                            AutoQueueManager.recentPlayedIdsSnapshot(),
+                        excludedSignatures = AutoQueueManager.recentPlayedSignaturesSnapshot(),
                         filterCoverAndLofi = filterCoverAndLofi,
                         filterKeywords = filterKeywords,
                     )

@@ -1,12 +1,7 @@
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 
 package com.unshoo.pixelmusic.presentation.screens.wrapped
 
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.drop
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -14,40 +9,48 @@ import android.graphics.Bitmap
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.annotation.StringRes
+import androidx.compose.animation.core.Transition
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
@@ -56,7 +59,6 @@ import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,53 +67,65 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.graphics.shapes.RoundedPolygon
 import com.unshoo.pixelmusic.R
+import com.unshoo.pixelmusic.presentation.components.rememberShareAppIcons
+import com.unshoo.pixelmusic.presentation.components.shareToSnapchat
+import com.unshoo.pixelmusic.presentation.components.shareToInstagramStory
 import com.unshoo.pixelmusic.presentation.components.SmartImage
 import com.unshoo.pixelmusic.presentation.viewmodel.WrappedData
 import com.unshoo.pixelmusic.presentation.viewmodel.WrappedPersonality
 import com.unshoo.pixelmusic.presentation.viewmodel.WrappedSlide
-import com.unshoo.pixelmusic.presentation.viewmodel.WrappedViewModel
 import com.unshoo.pixelmusic.ui.theme.GoogleSansRounded
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import com.unshoo.pixelmusic.ui.theme.LocalPerformanceModeEnabled
+import com.unshoo.pixelmusic.ui.theme.LocalPixelMusicDarkTheme
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // ------------------------------------------------------------------ personality
 
@@ -155,231 +169,320 @@ internal fun personalityInfo(p: WrappedPersonality): PersonalityInfo = when (p) 
 
 // ------------------------------------------------------------------ card types
 
-internal enum class WrappedCardType { TOP_ARTIST, TOP_SONG, MINUTES, GENRE, PERSONALITY, SUMMARY }
-
-internal fun cardForSlide(slide: WrappedSlide): WrappedCardType = when (slide) {
-    WrappedSlide.TOP_ARTIST -> WrappedCardType.TOP_ARTIST
-    WrappedSlide.TOP_SONG, WrappedSlide.REPEAT, WrappedSlide.TOP_SONGS, WrappedSlide.TOP_ALBUMS -> WrappedCardType.TOP_SONG
-    WrappedSlide.MINUTES, WrappedSlide.CLOCK, WrappedSlide.HABITS -> WrappedCardType.MINUTES
-    WrappedSlide.GENRES -> WrappedCardType.GENRE
-    WrappedSlide.PERSONALITY -> WrappedCardType.PERSONALITY
-    WrappedSlide.DISCOVERY, WrappedSlide.INTRO, WrappedSlide.SUMMARY -> WrappedCardType.SUMMARY
+internal enum class WrappedCardType(val slide: WrappedSlide, @StringRes val label: Int) {
+    INTRO(WrappedSlide.INTRO, R.string.wrapped_label_intro),
+    MINUTES(WrappedSlide.MINUTES, R.string.wrapped_label_minutes),
+    TOP_SONG(WrappedSlide.TOP_SONG, R.string.wrapped_card_my_top_song),
+    TOP_SONGS(WrappedSlide.TOP_SONGS, R.string.wrapped_label_top_songs),
+    TOP_ARTIST(WrappedSlide.TOP_ARTIST, R.string.wrapped_card_my_top_artist),
+    TOP_ARTISTS(WrappedSlide.TOP_ARTIST, R.string.wrapped_summary_top_artists),
+    TOP_ALBUMS(WrappedSlide.TOP_ALBUMS, R.string.wrapped_label_top_albums),
+    GENRE(WrappedSlide.GENRES, R.string.wrapped_label_genres),
+    CLOCK(WrappedSlide.CLOCK, R.string.wrapped_label_clock),
+    HABITS(WrappedSlide.HABITS, R.string.wrapped_label_habits),
+    PERSONALITY(WrappedSlide.PERSONALITY, R.string.wrapped_label_personality),
+    SUMMARY(WrappedSlide.SUMMARY, R.string.wrapped_label_summary),
 }
 
-private fun WrappedData.cardTypes(): List<WrappedCardType> = WrappedCardType.entries.filter {
-    when (it) {
-        WrappedCardType.TOP_ARTIST -> topArtists.isNotEmpty()
-        WrappedCardType.TOP_SONG -> topSongs.isNotEmpty()
-        WrappedCardType.GENRE -> topGenres.isNotEmpty()
-        else -> true
-    }
+internal fun cardForSlide(slide: WrappedSlide): WrappedCardType = when (slide) {
+    WrappedSlide.TOP_SONG, WrappedSlide.REPEAT -> WrappedCardType.TOP_SONG
+    WrappedSlide.TOP_SONGS -> WrappedCardType.TOP_SONGS
+    WrappedSlide.DISCOVERY -> WrappedCardType.SUMMARY
+    else -> WrappedCardType.entries.first { it.slide == slide }
+}
+
+internal fun WrappedData.cardTypes(): List<WrappedCardType> {
+    val available = slides
+    return WrappedCardType.entries.filter { it.slide in available }
 }
 
 @Composable
-internal fun cardTitle(type: WrappedCardType): String = stringResource(
-    when (type) {
-        WrappedCardType.TOP_ARTIST -> R.string.wrapped_card_my_top_artist
-        WrappedCardType.TOP_SONG -> R.string.wrapped_card_my_top_song
-        WrappedCardType.MINUTES -> R.string.wrapped_card_my_minutes
-        WrappedCardType.GENRE -> R.string.wrapped_card_my_genre
-        WrappedCardType.PERSONALITY -> R.string.wrapped_card_my_personality
-        WrappedCardType.SUMMARY -> R.string.wrapped_card_my_summary
-    },
-)
+internal fun cardTitle(type: WrappedCardType): String = stringResource(type.label)
 
 // ------------------------------------------------------------------ share overlay
+
+private const val PRINT_WIDTH = 1080
+private const val PRINT_HEIGHT = 1920
 
 @Composable
 internal fun WrappedShareOverlay(
     data: WrappedData,
     initialCard: WrappedCardType,
+    styles: IntArray,
+    onStylesChange: (IntArray) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val types = remember(data) { data.cardTypes() }
-    val pager = rememberPagerState(initialPage = types.indexOf(initialCard).coerceAtLeast(0)) { types.size }
-    val layers = remember { mutableStateMapOf<Int, GraphicsLayer>() }
-    // Every card opens on its first look (the pass card); the chips or the shuffle button change it.
-    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val styles = remember(types) {
-        mutableStateMapOf<WrappedCardType, ShareStyle>().apply {
-            types.forEach { put(it, it.stylesAvailable(isDark).first()) }
-        }
-    }
-    // A style the current theme does not offer (Stack after a switch to dark) falls back.
-    fun styleOf(type: WrappedCardType): ShareStyle {
-        val available = type.stylesAvailable(isDark)
-        return styles[type]?.takeIf { it in available } ?: available.first()
-    }
+    val carousel = rememberPagerState(types.indexOf(initialCard).coerceAtLeast(0)) { types.size }
+    val page = carousel.currentPage.coerceIn(types.indices)
+    val reduced = LocalPerformanceModeEnabled.current
+    val current = types[page]
+    fun styleOf(type: WrappedCardType) = ShareStyle.entries[styles[type.ordinal]]
+    val layers = remember { mutableMapOf<Int, GraphicsLayer>() }
     var busy by remember { mutableStateOf(false) }
     val savedMsg = stringResource(R.string.wrapped_saved_image)
     val saveFailedMsg = stringResource(R.string.wrapped_save_failed)
     val shareText = stringResource(R.string.wrapped_period_share, data.period.label, stringResource(R.string.wrapped_site_url))
     val colors = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
+    val dark = LocalPixelMusicDarkTheme.current
+    val palettes = remember(dark, colors.primary, colors.secondary, colors.tertiary) {
+        posterPalettes(dark, colors.primary, colors.secondary, colors.tertiary)
+    }
+    fun look(type: WrappedCardType): PosterLook {
+        val style = styleOf(type)
+        return PosterLook(style, palettes.getValue(style))
+    }
+    val target = look(current)
+    val transition = key(current, dark) { updateTransition(target, label = "Poster format") }
 
-    fun export(share: Boolean) {
-        val layer = layers[pager.currentPage] ?: return
-        if (busy) return
+    fun select(style: ShareStyle) {
+        if (style == styleOf(current) || busy) return
+        onStylesChange(styles.copyOf().apply { this[current.ordinal] = style.ordinal })
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    fun export(destination: CardDestination) {
+        if (busy || carousel.isScrollInProgress) return
         busy = true
         scope.launch {
-            val bitmap = runCatching {
-                layer.toImageBitmap().asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false)
-            }.getOrNull()
-            val name = "pixel_wrapped_${data.period.start}_${types[pager.currentPage].name.lowercase()}"
-            val ok = bitmap != null && withContext(Dispatchers.IO) {
-                if (share) shareBitmap(context, bitmap!!, name, shareText) else saveBitmap(context, bitmap!!, name)
+            try {
+                // Capture only the settled colours of the selected page.
+                snapshotFlow { transition.currentState == target && !transition.isRunning }.first { it }
+                withFrameNanos { }
+                val bitmap = runCatching {
+                    layers[page]?.toImageBitmap()?.asAndroidBitmap()
+                }.getOrNull()
+                val name = "pixel_wrapped_${data.period.start}_${current.name.lowercase()}"
+                val ok = bitmap != null && withContext(Dispatchers.IO) {
+                    val pixels = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return@withContext false
+                    if (destination == CardDestination.SAVE) saveBitmap(context, pixels, name)
+                    else shareBitmap(context, pixels, name, shareText, destination)
+                }
+                haptics.performHapticFeedback(if (ok) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove)
+                if (destination == CardDestination.SAVE || !ok) {
+                    Toast.makeText(context, if (ok) savedMsg else saveFailedMsg, Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                busy = false
             }
-            haptics.performHapticFeedback(if (ok) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove)
-            if (!share || !ok) {
-                Toast.makeText(context, if (ok) savedMsg else saveFailedMsg, Toast.LENGTH_SHORT).show()
-            }
-            busy = false
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.surfaceContainerLowest)
-            .windowInsetsPadding(WindowInsets.safeDrawing),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    LaunchedEffect(carousel) {
+        snapshotFlow { carousel.currentPage }.drop(1).collect {
+            haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(colors.surface).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onDismiss) {
-                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.wrapped_close))
+                Icon(Icons.Rounded.Close, stringResource(R.string.wrapped_close), tint = colors.onSurface)
             }
             Text(
-                stringResource(R.string.wrapped_share_title, cardTitle(types[pager.currentPage])),
+                stringResource(R.string.wrapped_share_recap), color = colors.onSurface,
                 style = MaterialTheme.typography.titleLarge.copy(fontFamily = GoogleSansRounded),
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f),
+                fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
-            FilledTonalIconButton(onClick = {
-                val type = types[pager.currentPage]
-                val options = type.stylesAvailable(isDark).filter { it != styleOf(type) }
-                if (options.isNotEmpty()) styles[type] = options.random()
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }) {
-                Icon(Icons.Rounded.Shuffle, contentDescription = stringResource(R.string.wrapped_shuffle_style))
+            FilledTonalIconButton(
+                enabled = !busy,
+                onClick = { select(ShareStyle.entries.filter { it != styleOf(current) }.random()) },
+            ) {
+                Icon(Icons.Rounded.Shuffle, stringResource(R.string.wrapped_shuffle_style))
             }
         }
 
-        LaunchedEffect(pager) {
-            snapshotFlow { pager.currentPage }.drop(1).collect {
-                haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-            }
-        }
-        HorizontalPager(
-            state = pager,
-            contentPadding = PaddingValues(horizontal = 32.dp),
-            pageSpacing = 16.dp,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) { page ->
-            val layer = rememberGraphicsLayer()
-            SideEffect { layers[page] = layer }
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                ShareCanvas(
-                    data = data,
-                    type = types[page],
-                    style = styleOf(types[page]),
-                    // Rounded only on screen: the recorded picture stays full bleed.
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(28.dp))
-                        .drawWithContent {
-                        layer.record { this@drawWithContent.drawContent() }
-                        drawLayer(layer)
-                    },
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+            val split = maxWidth > maxHeight && maxWidth >= 520.dp
+            val controls: @Composable () -> Unit = {
+                EditorControls(
+                    type = current, style = styleOf(current), page = page, count = types.size,
+                    transition = transition, palettes = palettes,
+                    busy = busy,
+                    // Local function references can compare equal after paging and retain the first card.
+                    onStyle = { select(it) },
+                    onExport = { export(it) },
                 )
             }
-        }
-
-        val currentType = types[pager.currentPage]
-        Row(
-            modifier = Modifier
-                .padding(top = 12.dp)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            currentType.stylesAvailable(isDark).forEach { style ->
-                FilterChip(
-                    selected = styleOf(currentType) == style,
-                    onClick = {
-                        if (styleOf(currentType) != style) {
-                            styles[currentType] = style
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            val gallery: @Composable (Modifier) -> Unit = { modifier ->
+                BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+                    val cardWidth = min(maxWidth - 56.dp, maxHeight * 9f / 16f).coerceAtLeast(1.dp)
+                    val inset = (maxWidth - cardWidth) / 2
+                    HorizontalPager(
+                        state = carousel,
+                        modifier = Modifier.fillMaxWidth().height(cardWidth * 16f / 9f),
+                        contentPadding = PaddingValues(horizontal = inset),
+                        pageSpacing = 10.dp,
+                        userScrollEnabled = !busy,
+                    ) { index ->
+                        val type = types[index]
+                        val layer = rememberGraphicsLayer()
+                        DisposableEffect(index, layer) {
+                            layers[index] = layer
+                            onDispose { layers.remove(index) }
                         }
-                    },
-                    label = { Text(stringResource(style.labelRes())) },
-                    shape = CircleShape,
-                )
+                        val format = if (index == page) transition else updateTransition(look(type), label = "Rest")
+                        // Apply carousel transforms outside the printable layer.
+                        Box(
+                            Modifier.fillMaxSize().graphicsLayer {
+                                val distance = abs(carousel.getOffsetDistanceInPages(index)).coerceAtMost(1f)
+                                scaleY = if (reduced) 1f else 1f - distance * .085f
+                                shape = RoundedCornerShape(if (reduced) 28.dp else (28 + 36 * distance).dp)
+                                clip = true
+                                alpha = 1f - distance * .46f
+                            }.then(if (index == page) Modifier else Modifier.clearAndSetSemantics { }),
+                        ) {
+                            ShareCanvas(data, type, format, Modifier.printLayer(layer))
+                        }
+                    }
+                }
             }
-        }
 
-        Row(
-            modifier = Modifier.padding(vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            repeat(types.size) { i ->
-                Box(
-                    Modifier
-                        .height(8.dp)
-                        .width(if (i == pager.currentPage) 22.dp else 8.dp)
-                        .clip(CircleShape)
-                        .background(if (i == pager.currentPage) colors.primary else colors.outlineVariant),
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            FilledTonalButton(
-                onClick = { export(share = false) },
-                enabled = !busy,
-                shapes = ButtonDefaults.shapes(),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(56.dp),
-            ) {
-                Icon(Icons.Rounded.Download, null)
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.wrapped_save))
-            }
-            Button(
-                onClick = { export(share = true) },
-                enabled = !busy,
-                shapes = ButtonDefaults.shapes(),
-                modifier = Modifier
-                    .weight(1.4f)
-                    .height(56.dp),
-            ) {
-                Icon(Icons.Rounded.Share, null)
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.wrapped_share))
+            if (split) {
+                Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                    gallery(Modifier.weight(1f).fillMaxHeight().padding(vertical = 8.dp))
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { controls() }
+                }
+            } else {
+                val minHeight = 240.dp + 216.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+                Column(
+                    Modifier.widthIn(max = 580.dp).fillMaxSize()
+                        .verticalScroll(rememberScrollState()).height(maxOf(minHeight, maxHeight)),
+                ) {
+                    gallery(Modifier.fillMaxWidth().weight(1f))
+                    controls()
+                }
             }
         }
     }
 }
 
-@StringRes
-private fun ShareStyle.labelRes(): Int = when (this) {
-    ShareStyle.PASS -> R.string.wrapped_style_pass
-    ShareStyle.AURA -> R.string.wrapped_style_aura
-    ShareStyle.STACK -> R.string.wrapped_style_stack
-    ShareStyle.SPOTLIGHT -> R.string.wrapped_style_spotlight
+/** Measure once in print pixels. The carousel's rounded viewport only affects the scaled copy. */
+private fun Modifier.printLayer(layer: GraphicsLayer) =
+    layout { measurable, constraints ->
+        val child = measurable.measure(Constraints.fixed(PRINT_WIDTH, PRINT_HEIGHT))
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            child.placeWithLayer(0, 0) {
+                transformOrigin = TransformOrigin(0f, 0f)
+                scaleX = constraints.maxWidth.toFloat() / PRINT_WIDTH
+                scaleY = constraints.maxHeight.toFloat() / PRINT_HEIGHT
+            }
+        }
+    }.drawWithContent {
+        layer.record { this@drawWithContent.drawContent() }
+        drawLayer(layer)
+    }
+
+private enum class CardDestination { SAVE, SNAPCHAT, INSTAGRAM, SHARE }
+
+@Composable
+private fun EditorControls(
+    type: WrappedCardType, style: ShareStyle, page: Int, count: Int, busy: Boolean,
+    transition: Transition<PosterLook>, palettes: Map<ShareStyle, PosterPalette>,
+    onStyle: (ShareStyle) -> Unit, onExport: (CardDestination) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val reduced = LocalPerformanceModeEnabled.current
+    val palette = transition.colors()
+    val title = cardTitle(type)
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            Modifier.clearAndSetSemantics {
+                contentDescription = title
+                stateDescription = "${page + 1} / $count"
+                liveRegion = LiveRegionMode.Polite
+            },
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            repeat(count) { i ->
+                val width by animateDpAsState(
+                    if (page == i) 24.dp else 7.dp,
+                    if (reduced) snap() else MaterialTheme.motionScheme.fastSpatialSpec(), label = "Page",
+                )
+                Box(Modifier.size(width, 7.dp).background(if (page == i) scheme.primary else scheme.outlineVariant, CircleShape))
+            }
+        }
+        FlowRow(
+            Modifier.selectableGroup(),
+            maxItemsInEachRow = 4,
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        ) {
+            ShareStyle.entries.forEach { option ->
+                val selected = option == style
+                val swatch = palettes.getValue(option)
+                val corner by animateDpAsState(
+                    if (selected) 12.dp else 24.dp,
+                    if (reduced) snap() else MaterialTheme.motionScheme.fastSpatialSpec(), label = "Swatch",
+                )
+                val label = stringResource(option.label)
+                Box(
+                    Modifier.size(48.dp)
+                        .clip(RoundedCornerShape(corner))
+                        .selectable(selected, enabled = !busy, role = Role.RadioButton) { onStyle(option) }
+                        .semantics { contentDescription = label }
+                        .padding(4.dp).clip(RoundedCornerShape(corner)).background(swatch.accent),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) {
+                        Icon(Icons.Rounded.Check, null, Modifier.size(24.dp), swatch.ink)
+                    }
+                }
+            }
+        }
+        val (snap, instagram) = rememberShareAppIcons()
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val socialCount = listOfNotNull(snap, instagram).size
+            val labels = maxWidth >= (224 + socialCount * 56).dp && LocalDensity.current.fontScale <= 1.15f
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                CardDestination.entries.forEach { destination ->
+                    if (destination == CardDestination.SNAPCHAT || destination == CardDestination.INSTAGRAM) {
+                        val isSnap = destination == CardDestination.SNAPCHAT
+                        val icon = (if (isSnap) snap else instagram) ?: return@forEach
+                        FilledTonalIconButton(
+                            onClick = { onExport(destination) }, enabled = !busy, modifier = Modifier.size(48.dp),
+                        ) {
+                            Image(icon, stringResource(if (isSnap) R.string.share_action_snapchat else R.string.share_action_instagram),
+                                Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)))
+                        }
+                        return@forEach
+                    }
+                    val share = destination == CardDestination.SHARE
+                    val label = stringResource(if (share) R.string.wrapped_share else R.string.wrapped_save)
+                    val ink = if (share) palette.ink else scheme.onSecondaryContainer
+                    Button(
+                        onClick = { onExport(destination) },
+                        enabled = !busy,
+                        modifier = Modifier.weight(if (share && labels) 1.15f else 1f).heightIn(min = 56.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (share) palette.accent else scheme.secondaryContainer,
+                            contentColor = ink,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Icon(if (share) Icons.Rounded.Share else Icons.Rounded.Download,
+                            if (labels) null else label, Modifier.size(22.dp))
+                        if (labels) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(label, style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 private fun saveBitmap(context: Context, bitmap: Bitmap, name: String): Boolean = runCatching {
@@ -403,7 +506,7 @@ private fun saveBitmap(context: Context, bitmap: Bitmap, name: String): Boolean 
     true
 }.getOrDefault(false)
 
-private suspend fun shareBitmap(context: Context, bitmap: Bitmap, name: String, text: String): Boolean = runCatching {
+private suspend fun shareBitmap(context: Context, bitmap: Bitmap, name: String, text: String, destination: CardDestination): Boolean = runCatching {
     val dir = File(context.cacheDir, "images").apply { mkdirs() }
     val file = File(dir, "$name.png")
     FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -415,14 +518,19 @@ private suspend fun shareBitmap(context: Context, bitmap: Bitmap, name: String, 
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     withContext(Dispatchers.Main) {
-        context.startActivity(Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        when (destination) {
+            CardDestination.SNAPCHAT -> shareToSnapchat(context, file, context.getString(R.string.wrapped_site_url))
+            CardDestination.INSTAGRAM -> shareToInstagramStory(context, uri)
+            CardDestination.SHARE -> context.startActivity(Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            CardDestination.SAVE -> error("Save uses MediaStore")
+        }
     }
     true
 }.getOrDefault(false)
 
 // ------------------------------------------------------------------ summary card
 
-/** The recap card shown on the last slide and as the "My Wrapped" share card. */
+/** The recap card shown on the last story slide. */
 @Composable
 internal fun SummaryCardContent(data: WrappedData, modifier: Modifier = Modifier, compact: Boolean = false) {
     val c = MaterialTheme.colorScheme

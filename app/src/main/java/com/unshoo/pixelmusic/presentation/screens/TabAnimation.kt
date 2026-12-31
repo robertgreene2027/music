@@ -1,123 +1,169 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+
 package com.unshoo.pixelmusic.presentation.screens
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
 private val TabSmoothMorphEasing = CubicBezierEasing(0.32f, 0f, 0.18f, 1f)
 private val TabColorAnimSpec = tween<Color>(durationMillis = 200, easing = TabSmoothMorphEasing)
-private const val LIBRARY_TAB_STRETCH_PEAK = 1.045f
-private val TabStretchOutSpec = tween<Float>(durationMillis = 120, easing = TabSmoothMorphEasing)
-private val TabStretchSettleSpec = spring<Float>(
-    dampingRatio = Spring.DampingRatioNoBouncy,
-    stiffness = 500f,
-)
+private val LibraryTabRowEdgePadding = 12.dp
+private val LibraryTabButtonSpacing = 8.dp
+private val LibraryTabContentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
 
 @Composable
-internal fun LibraryTabPill(
-    selected: Boolean,
-    label: String,
+internal fun LibraryTabRow(
+    labels: List<String>,
+    pagerState: PagerState,
+    dragging: Boolean,
+    tapTargetIndex: Int?,
     reducedMotion: Boolean,
-    onClick: () -> Unit,
+    onTabSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    trailingContent: @Composable () -> Unit = {},
 ) {
+    if (labels.isEmpty()) return
+    val tabCount = labels.size
     val scheme = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val stretch = remember { Animatable(1f) }
-    var previousSelected by remember { mutableStateOf(selected) }
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val scrollState = rememberScrollState()
+    var viewportWidthPx by remember { mutableFloatStateOf(0f) }
+    var rowWidthPx by remember { mutableFloatStateOf(0f) }
+    val itemCenters = remember(tabCount) { mutableStateMapOf<Int, Float>() }
 
-    val colorSpec = if (!reducedMotion) TabColorAnimSpec else snap<Color>()
-    val background by animateColorAsState(
-        if (selected) scheme.primary else scheme.surface,
-        animationSpec = colorSpec,
-        label = "Library tab background",
-    )
-    val foreground by animateColorAsState(
-        if (selected) scheme.onPrimary else scheme.onSurface,
-        animationSpec = colorSpec,
-        label = "Library tab label",
-    )
+    val highlighted = libraryHighlightIndex(
+        current = pagerState.currentPage.coerceIn(0, tabCount - 1),
+        target = pagerState.targetPage.coerceIn(0, tabCount - 1),
+        dragging = dragging,
+        tapTarget = tapTargetIndex,
+    ).coerceIn(0, tabCount - 1)
 
-    // Subtle non-bouncy 4.5% horizontal pill stretch when selection lands, keeping label text unscaled.
-    LaunchedEffect(selected, reducedMotion) {
-        val becameSelected = selected && !previousSelected
-        previousSelected = selected
-        if (reducedMotion) {
-            stretch.snapTo(1f)
-            return@LaunchedEffect
+    LaunchedEffect(highlighted, reducedMotion, isRtl) {
+        snapshotFlow {
+            val center = itemCenters[highlighted] ?: return@snapshotFlow null
+            if (viewportWidthPx <= 0f || rowWidthPx <= 0f) return@snapshotFlow null
+            computeLibraryTabScrollOffset(
+                capsuleCenterX = center,
+                viewportWidthPx = viewportWidthPx,
+                contentWidthPx = rowWidthPx,
+                isRtl = isRtl,
+            ).coerceIn(0f, (rowWidthPx - viewportWidthPx).coerceAtLeast(0f)).roundToInt()
+        }.collect { desired ->
+            if (desired == null || desired == scrollState.value) return@collect
+            if (reducedMotion) scrollState.scrollTo(desired) else scrollState.animateScrollTo(desired)
         }
-        if (!selected) {
-            if (stretch.value != 1f) stretch.animateTo(1f, TabStretchSettleSpec)
-            return@LaunchedEffect
-        }
-        if (!becameSelected) return@LaunchedEffect
-        stretch.animateTo(LIBRARY_TAB_STRETCH_PEAK, TabStretchOutSpec)
-        stretch.animateTo(1f, TabStretchSettleSpec)
     }
 
-    Box(
-        modifier = Modifier
-            .padding(4.dp)
-            .height(48.dp)
-            .selectable(
-                selected = selected,
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Tab,
-            ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
-        contentAlignment = Alignment.Center,
+    // Material 3 Expressive small (40dp) ToggleButton morphs shape natively on press & selection.
+    Row(
+        modifier = modifier
+            .onPlaced { viewportWidthPx = it.size.width.toFloat() }
+            .horizontalScroll(scrollState)
+            .onPlaced { rowWidthPx = it.size.width.toFloat() }
+            .padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(LibraryTabButtonSpacing),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .graphicsLayer { scaleX = stretch.value }
-                .clip(CircleShape)
-                .background(background),
-        )
-        Text(
-            label,
-            Modifier.padding(horizontal = 16.dp),
-            color = foreground,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-        )
+        Spacer(Modifier.width(LibraryTabRowEdgePadding - LibraryTabButtonSpacing))
+        labels.forEachIndexed { index, label ->
+            val isSelected = index == highlighted
+            ToggleButton(
+                checked = isSelected,
+                onCheckedChange = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onTabSelected(index)
+                },
+                modifier = Modifier
+                    .height(ButtonDefaults.MinHeight)
+                    .onPlaced { coords ->
+                        itemCenters[index] = coords.positionInParent().x + coords.size.width * 0.5f
+                    }
+                    .semantics { selected = isSelected },
+                shapes = ToggleButtonDefaults.shapes(
+                    shape = CircleShape,
+                    pressedShape = RoundedCornerShape(10.dp),
+                    checkedShape = CircleShape,
+                ),
+                colors = ToggleButtonDefaults.toggleButtonColors(
+                    containerColor = scheme.surface,
+                    contentColor = scheme.onSurface,
+                    checkedContainerColor = scheme.primary,
+                    checkedContentColor = scheme.onPrimary,
+                ),
+                contentPadding = LibraryTabContentPadding,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+        trailingContent()
+        Spacer(Modifier.width(LibraryTabRowEdgePadding - LibraryTabButtonSpacing))
+    }
+}
+
+internal fun computeLibraryTabScrollOffset(
+    capsuleCenterX: Float,
+    viewportWidthPx: Float,
+    contentWidthPx: Float,
+    isRtl: Boolean,
+): Float {
+    val halfViewport = viewportWidthPx * 0.5f
+    return if (isRtl) {
+        contentWidthPx - capsuleCenterX - halfViewport
+    } else {
+        capsuleCenterX - halfViewport
     }
 }
 
