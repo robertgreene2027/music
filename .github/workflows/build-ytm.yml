@@ -66,9 +66,20 @@ jobs:
           echo "Last SHA: ${OLD_SHA:-None} | Remote SHA: $REMOTE_SHA"
 
           if [ -n "$OLD_SHA" ] && [ "$OLD_SHA" = "$REMOTE_SHA" ]; then
-            echo "কোনো নতুন পরিবর্তন নেই। ক্লোন, বিল্ড এবং টেলিগ্রাম—সব স্কিপ করা হলো।"
-            echo "should_build=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              echo "মূল রিপোজিটরিতে কোনো নতুন পরিবর্তন নেই, তবে ম্যানুয়াল রান হওয়ায় বর্তমান কোড দিয়েই APK বিল্ড করা হচ্ছে।"
+              echo "should_build=true" >> "$GITHUB_OUTPUT"
+              OLD_VER=$( [ -f .last_version_name ] && tr -d '[:space:]' < .last_version_name || echo "" )
+              NEW_VER=$(grep '^APP_VERSION_NAME=' gradle.properties 2>/dev/null | cut -d'=' -f2 | tr -d '[:space:]' || echo "custom")
+              echo "old_version=$OLD_VER" >> "$GITHUB_OUTPUT"
+              echo "new_version=$NEW_VER" >> "$GITHUB_OUTPUT"
+              echo "is_new_version=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            else
+              echo "কোনো নতুন পরিবর্তন নেই। ক্লোন, বিল্ড এবং টেলিগ্রাম—সব স্কিপ করা হলো।"
+              echo "should_build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
 
           echo "should_build=true" >> "$GITHUB_OUTPUT"
@@ -229,7 +240,7 @@ jobs:
             printf "storePassword=temppass123\nkeyAlias=tempkey\nkeyPassword=temppass123\n" > keystore.properties
           fi
 
-          # সিক্রেটস না থাকলেও ক্র্যাশ করবে না; পরে যুক্ত করলে অটোমেটিক কাজ করবে
+          # সিক্রেটস না থাকলেও ক্র্যাশ করবে না; যুক্ত করলে অটোমেটিক কাজ করবে
           printf "TELEGRAM_API_ID=%s\nTELEGRAM_API_HASH=%s\n" "${TELEGRAM_API_ID:-}" "${TELEGRAM_API_HASH:-}" > local.properties
           if [ -n "${TELEGRAM_API_ID:-}" ] && [ -n "${TELEGRAM_API_HASH:-}" ]; then
             echo "Telegram API secrets পাওয়া গেছে এবং local.properties-এ যুক্ত করা হয়েছে।"
@@ -351,7 +362,7 @@ jobs:
               except Exception: return txt
 
           if not lines and not diff_ctx:
-              body = "📝 <b>পরিবর্তনসমূহ:</b>\n• অ্যাপের কোডে নতুন পরিবর্তন করে বিল্ড তৈরি করা হয়েছে।"
+              body = "📝 <b>পরিবর্তনসমূহ:</b>\n• ম্যানুয়ালি বর্তমান কোড দিয়ে নতুন বিল্ড তৈরি করা হয়েছে।"
           else:
               source_data = "সর্বশেষ কমিট মেসেজ:\n" + "\n".join(f"- {c}" for c in lines)
               if diff_ctx:
