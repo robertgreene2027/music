@@ -217,6 +217,9 @@ jobs:
       # ── ৪. Keystore, ফাস্ট বিল্ড ও প্যাকেজ নেম যাচাই ──
       - name: Build & Verify Release APKs
         if: steps.sync.outputs.should_build == 'true'
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
         run: |
           if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
             echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > vz-pixelmusic.jks
@@ -225,7 +228,14 @@ jobs:
             keytool -genkey -v -keystore vz-pixelmusic.jks -alias tempkey -keyalg RSA -keysize 2048 -validity 10000 -storepass temppass123 -keypass temppass123 -dname "CN=CustomYTM, OU=Personal, O=Personal, L=IN, S=WB, C=IN"
             printf "storePassword=temppass123\nkeyAlias=tempkey\nkeyPassword=temppass123\n" > keystore.properties
           fi
-          printf "TELEGRAM_API_ID=\nTELEGRAM_API_HASH=\n" > local.properties
+
+          # সিক্রেটস না থাকলেও ক্র্যাশ করবে না; পরে যুক্ত করলে অটোমেটিক কাজ করবে
+          printf "TELEGRAM_API_ID=%s\nTELEGRAM_API_HASH=%s\n" "${TELEGRAM_API_ID:-}" "${TELEGRAM_API_HASH:-}" > local.properties
+          if [ -n "${TELEGRAM_API_ID:-}" ] && [ -n "${TELEGRAM_API_HASH:-}" ]; then
+            echo "Telegram API secrets পাওয়া গেছে এবং local.properties-এ যুক্ত করা হয়েছে।"
+          else
+            echo "সতর্কতা: Telegram API secrets এখনো সেট করা হয়নি। ফাঁকা মান দিয়ে বিল্ড করা হচ্ছে।"
+          fi
 
           MEM=$(free -m | awk '/^Mem:/{print $2}')
           if [ "$MEM" -gt 10000 ]; then
