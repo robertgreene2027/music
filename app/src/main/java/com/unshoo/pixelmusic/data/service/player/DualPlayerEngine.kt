@@ -382,8 +382,12 @@ class DualPlayerEngine @Inject constructor(
                 Timber.tag("TransitionDebug").d("AudioFocus LOSS_TRANSIENT_CAN_DUCK. Ducking.")
                 if (!isDucked) {
                     isDucked = true
-                    preDuckVolumeA = if (skipFadeActive) skipFadeRestVolume else playerA.volume
-                    if (!skipFadeActive) playerA.volume *= DUCK_FACTOR
+                    preDuckVolumeA = when {
+                        skipFadeActive -> skipFadeRestVolume
+                        activeSourceSwapInProgress -> sourceSwapRestVolume
+                        else -> playerA.volume
+                    }
+                    if (!skipFadeActive && !activeSourceSwapInProgress) playerA.volume *= DUCK_FACTOR
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
@@ -791,7 +795,11 @@ class DualPlayerEngine @Inject constructor(
         val interrupted = pendingSkipChange
         pendingSkipChange = change
         if (!wasFading) {
-            skipFadeRestVolume = if (isDucked) preDuckVolumeA else player.volume
+            skipFadeRestVolume = when {
+                isDucked -> preDuckVolumeA
+                activeSourceSwapInProgress -> sourceSwapRestVolume
+                else -> player.volume
+            }
         }
         skipFadeActive = true
         // Consume an interrupted command before another tap can cancel this job.
@@ -2326,7 +2334,6 @@ class DualPlayerEngine @Inject constructor(
             outgoingPlayer.removeAnalyticsListener(masterPlayerListener)
             noteInPlaceSourceSwap(mediaId)
             playerA = incomingPlayer
-            applyAudioOffload(playerA)
             swapped = true
             cancelLosslessStallFallback()
             monoStalls.reset()
@@ -3926,13 +3933,9 @@ class DualPlayerEngine @Inject constructor(
         transitionJob = null
         transitionRunning = false
         resetPreparedWindowState()
-        playerB?.takeIf { it.mediaItemCount > 0 }?.let { auxiliaryPlayer ->
-            try {
-                auxiliaryPlayer.stop()
-                auxiliaryPlayer.clearMediaItems()
-                auxiliaryPlayer.volume = 0f
-            } catch (e: Exception) { /* Ignore */ }
-        }
+        // Swap MediaSession back to playerA BEFORE stopping playerB. Stopping playerB while
+        // MediaSession still points at it flashes STATE_IDLE/paused in the background, which
+        // makes Media3 call stopForeground() and triggers Android's FGS denial / opControlAudio mute.
         if (::playerA.isInitialized) {
             if (!skipFadeActive && !activeSourceSwapInProgress) {
                 playerA.volume = if (isDucked) preDuckVolumeA * DUCK_FACTOR else 1f
@@ -3940,6 +3943,13 @@ class DualPlayerEngine @Inject constructor(
             if (shouldPublishMasterPlayer) {
                 onPlayerSwappedListeners.forEach { it(playerA) }
             }
+        }
+        playerB?.takeIf { it.mediaItemCount > 0 }?.let { auxiliaryPlayer ->
+            try {
+                auxiliaryPlayer.stop()
+                auxiliaryPlayer.clearMediaItems()
+                auxiliaryPlayer.volume = 0f
+            } catch (e: Exception) { /* Ignore */ }
         }
         incomingTrackReplayGainVolume = null
         updatePlaylistPreload()
