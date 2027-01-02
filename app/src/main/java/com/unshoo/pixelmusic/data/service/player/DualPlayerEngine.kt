@@ -1969,15 +1969,40 @@ class DualPlayerEngine @Inject constructor(
                     if (isPremiumUpgrade) "YouTube Premium upgrade" else "lossless upgrade",
                     youtubeId,
                 )
-                swapActiveSourceSeamlessly(
+                val upgradeReason = if (isPremiumUpgrade) "background YouTube Premium upgrade" else "background lossless upgrade"
+                var durationMismatch = false
+                val swapped = swapActiveSourceSeamlessly(
                     mediaId = target.first,
                     videoId = youtubeId,
                     replacement = target.second,
                     upgradedUri = target.third,
-                    reason = if (isPremiumUpgrade) "background YouTube Premium upgrade" else "background lossless upgrade",
+                    reason = upgradeReason,
                     cancelPendingUpgrades = false,
                     abortOnDurationMismatch = true,
+                    onDurationMismatch = { durationMismatch = true },
                 )
+                if (!swapped && !durationMismatch) {
+                    delay(2_500L)
+                    val stillSameTrack = withContext(Dispatchers.Main.immediate) {
+                        !isReleased && ::playerA.isInitialized &&
+                            playerA.currentMediaItem?.mediaId == target.first &&
+                            !LosslessStreamResolver.isLosslessUri(
+                                playerA.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty(),
+                            )
+                    }
+                    if (stillSameTrack) {
+                        Timber.tag("DualPlayerEngine").i("Retrying %s once for %s", upgradeReason, youtubeId)
+                        swapActiveSourceSeamlessly(
+                            mediaId = target.first,
+                            videoId = youtubeId,
+                            replacement = target.second,
+                            upgradedUri = target.third,
+                            reason = "$upgradeReason (retry)",
+                            cancelPendingUpgrades = false,
+                            abortOnDurationMismatch = true,
+                        )
+                    }
+                }
             } finally {
                 losslessDeferred.cancel()
                 pendingQualityUpgradeJobs.remove(youtubeId, job)
@@ -2000,6 +2025,7 @@ class DualPlayerEngine @Inject constructor(
         reason: String = "source swap",
         cancelPendingUpgrades: Boolean = true,
         abortOnDurationMismatch: Boolean = false,
+        onDurationMismatch: (() -> Unit)? = null,
     ): Boolean = withContext(Dispatchers.Main.immediate) {
         if (cancelPendingUpgrades) cancelQualityUpgradesExcept(null)
         if (isReleased || !::playerA.isInitialized || transitionRunning || activeSourceSwapInProgress || skipFadeActive) {
@@ -2076,6 +2102,7 @@ class DualPlayerEngine @Inject constructor(
             outDurationMs = outgoingPlayer.duration
             inDurationMs = incomingPlayer.duration
             if (abortOnDurationMismatch && shouldAbortAutoSwapForDurationMismatch(outDurationMs, inDurationMs)) {
+                onDurationMismatch?.invoke()
                 Timber.tag("DualPlayerEngine").i(
                     "Seamless %s aborted for %s: duration mismatch (out=%dms, in=%dms)",
                     reason,
@@ -2175,16 +2202,63 @@ class DualPlayerEngine @Inject constructor(
                     Timber.tag("DualPlayerEngine").i("Seamless %s aborted: incoming audio did not start advancing for %s", reason, videoId)
                     return@withContext false
                 }
-                delay(48L)
+                delay(120L)
                 if (!bothPlaying()) {
                     Timber.tag("DualPlayerEngine").i("Seamless %s aborted: player paused after rendezvous start for %s", reason, videoId)
                     return@withContext false
                 }
-                val startDriftMs = drift()
+                var startDriftMs = drift()
                 finalDriftMs = startDriftMs
 
+                // Stage 1b: if incoming started ahead (negative drift), briefly pause it until
+                // outgoing catches up — aligns both tracks from RAM with zero SonicAudioProcessor stall.
+                var pauseSyncPasses = 0
+                while (pauseSyncPasses < 2 && shouldPauseSyncIncoming(finalDriftMs) && bothPlaying()) {
+                    pauseSyncPasses++
+                    incomingPlayer.pause()
+                    delay(16L)
+                    val frozenInPos = incomingPlayer.currentPosition
+                    val catchupDeadline = SystemClock.elapsedRealtime() +
+                        kotlin.math.abs(finalDriftMs).coerceAtLeast(20L) + 180L
+                    while (stillValid() &&
+                        outgoingPlayer.isPlaying &&
+                        SystemClock.elapsedRealtime() < catchupDeadline
+                    ) {
+                        if (outgoingPlayer.currentPosition >= frozenInPos) break
+                        delay(4L)
+                    }
+                    if (!stillValid() || !outgoingPlayer.isPlaying) {
+                        Timber.tag("DualPlayerEngine").i("Seamless %s aborted during pause-sync for %s", reason, videoId)
+                        return@withContext false
+                    }
+                    incomingPlayer.play()
+                    if (!awaitPlayerPlaying(incomingPlayer, 1_000L) || !awaitAudioAdvancing(800L)) {
+                        Timber.tag("DualPlayerEngine").i("Seamless %s aborted: incoming failed to resume after pause-sync for %s", reason, videoId)
+                        return@withContext false
+                    }
+                    delay(80L)
+                    if (!bothPlaying()) {
+                        Timber.tag("DualPlayerEngine").i("Seamless %s aborted: paused after pause-sync for %s", reason, videoId)
+                        return@withContext false
+                    }
+                    finalDriftMs = drift()
+                }
+                if (pauseSyncPasses > 0) {
+                    Timber.tag("DualPlayerEngine").i(
+                        "Seamless %s pause-sync: %s start=%dms after=%dms passes=%d",
+                        reason, videoId, startDriftMs, finalDriftMs, pauseSyncPasses,
+                    )
+                }
+
+                val maxAllowedDrift = if (abortOnDurationMismatch) {
+                    SEAMLESS_SWAP_AUTO_MAX_DRIFT_MS
+                } else {
+                    SEAMLESS_SWAP_ALIGNED_DRIFT_MS
+                }
+
                 // Stage 2: silent continuous micro-slew while muted (volume == 0f) so both AudioTracks
-                // phase-lock seamlessly without extra HTTP seeks or decoder flushes.
+                // phase-lock seamlessly without extra HTTP seeks or decoder flushes. Skip slew entirely
+                // when already inside maxAllowedDrift so SonicAudioProcessor stays bypassed.
                 var lastSign = 0
                 val slewPasses = listOf(4_000L, 1_400L, 700L)
                 val slewStartedAt = SystemClock.elapsedRealtime()
@@ -2195,7 +2269,7 @@ class DualPlayerEngine @Inject constructor(
                         return@withContext false
                     }
                     finalDriftMs = drift()
-                    if (kotlin.math.abs(finalDriftMs) <= 4L) break
+                    if (shouldSkipSourceSlew(finalDriftMs, maxAllowedDrift)) break
                     if (kotlin.math.abs(finalDriftMs) > SEAMLESS_SWAP_MAX_SLEW_START_MS) {
                         Timber.tag("DualPlayerEngine").i(
                             "Seamless %s aborted: drift %dms too wide after rendezvous (rendezvous=%dms, start=%dms) on %s",
@@ -2217,9 +2291,12 @@ class DualPlayerEngine @Inject constructor(
                                 d < 0L -> -1
                                 else -> 0
                             }
-                            if (kotlin.math.abs(d) <= 5L || (sign != 0 && sign != lastSign)) break
-                            if (SystemClock.elapsedRealtime() - passStartAt > 800L &&
-                                kotlin.math.abs(d) >= passStartDriftAbs - 5L
+                            if (kotlin.math.abs(d) <= 8L || (sign != 0 && sign != lastSign)) break
+                            // SonicAudioProcessor + AudioTrack lag behind playbackParameters changes;
+                            // give the slew enough time to reflect in currentPosition before stalling out.
+                            if (SystemClock.elapsedRealtime() - passStartAt > 2_200L &&
+                                kotlin.math.abs(d) > 8L &&
+                                kotlin.math.abs(d) >= maxOf(passStartDriftAbs, 16L) - 4L
                             ) {
                                 slewStalled = true
                                 break
@@ -2237,7 +2314,7 @@ class DualPlayerEngine @Inject constructor(
                             incomingPlayer.playbackParameters = params
                         }
                     }
-                    delay(48L)
+                    delay(180L)
                     if (!bothPlaying()) {
                         Timber.tag("DualPlayerEngine").i("Seamless %s aborted: state changed after slew for %s", reason, videoId)
                         return@withContext false
@@ -2250,11 +2327,6 @@ class DualPlayerEngine @Inject constructor(
                     reason, videoId, rendezvousPosMs, startDriftMs, finalDriftMs,
                     SystemClock.elapsedRealtime() - slewStartedAt, slewStalled,
                 )
-                val maxAllowedDrift = if (abortOnDurationMismatch) {
-                    SEAMLESS_SWAP_AUTO_MAX_DRIFT_MS
-                } else {
-                    SEAMLESS_SWAP_ALIGNED_DRIFT_MS
-                }
                 if (kotlin.math.abs(finalDriftMs) > maxAllowedDrift) {
                     Timber.tag("DualPlayerEngine").i(
                         "Seamless %s aborted: residual drift %dms > %dms after micro-slew for %s",
@@ -2267,7 +2339,7 @@ class DualPlayerEngine @Inject constructor(
                     return@withContext false
                 }
                 fadeMs = sourceSwapFadeDurationMs(finalDriftMs)
-                val maxFadeDrift = maxAllowedDrift
+                val maxFadeDrift = maxOf(maxAllowedDrift, SEAMLESS_SWAP_MID_FADE_DRIFT_MS)
                 val start = SystemClock.elapsedRealtime()
                 while (true) {
                     val currentDrift = drift()
@@ -3651,7 +3723,7 @@ class DualPlayerEngine @Inject constructor(
             }
 
             // A failed emergency lookup must never restart the same lookup from the catch block.
-            val fallbackBudgetMs = 3_000L
+            val fallbackBudgetMs = 6_000L
             val shouldRace = !isNextInQueue &&
                 !skipLocalAudio &&
                 YoutubeHelper.shouldRaceLosslessUpgrade(context, youtubeId)
@@ -3957,12 +4029,12 @@ class DualPlayerEngine @Inject constructor(
         if (shouldPublishMasterPlayer) onTransitionFinishedListeners.forEach { it() }
     }
 
-    fun performTransition(settings: TransitionSettings) {
+    fun performTransition(settings: TransitionSettings, outgoingEndOffsetMs: Long = 0L) {
         transitionJob?.cancel()
         transitionRunning = true
         transitionJob = scope.launch {
             try {
-                performOverlapTransition(settings)
+                performOverlapTransition(settings, outgoingEndOffsetMs)
             } catch (e: Exception) {
                 if (e !is kotlinx.coroutines.CancellationException) {
                     Timber.tag("TransitionDebug").e(e, "Error performing transition")
@@ -3984,7 +4056,10 @@ class DualPlayerEngine @Inject constructor(
         }
     }
 
-    private suspend fun performOverlapTransition(settings: TransitionSettings) {
+    private suspend fun performOverlapTransition(
+        settings: TransitionSettings,
+        outgoingEndOffsetMs: Long = 0L,
+    ) {
         val auxiliaryPlayer = playerB
         if (auxiliaryPlayer == null || auxiliaryPlayer.mediaItemCount == 0) {
             if (::playerA.isInitialized && !skipFadeActive && !activeSourceSwapInProgress) {
@@ -4100,11 +4175,13 @@ class DualPlayerEngine @Inject constructor(
         val requestedDuration = settings.durationMs.toLong().coerceAtLeast(500L)
         val outgoingStartPosMs = outgoingPlayer.currentPosition
         val outgoingDurationMs = outgoingPlayer.duration
-        val outgoingEndPosMs = if (outgoingDurationMs != C.TIME_UNSET && outgoingDurationMs > outgoingStartPosMs) {
+        val rawOutgoingEndPosMs = if (outgoingDurationMs != C.TIME_UNSET && outgoingDurationMs > outgoingStartPosMs) {
             outgoingDurationMs
         } else {
             outgoingStartPosMs + requestedDuration
         }
+        val outgoingEndPosMs = (rawOutgoingEndPosMs - outgoingEndOffsetMs.coerceAtLeast(0L))
+            .coerceAtLeast(outgoingStartPosMs + 200L)
         val fadeMs = requestedDuration
             .coerceAtMost(outgoingEndPosMs - outgoingStartPosMs)
             .coerceAtLeast(200L)

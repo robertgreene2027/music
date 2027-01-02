@@ -40,6 +40,8 @@ import com.unshoo.pixelmusic.data.preferences.ThemePreferencesRepository
 import com.unshoo.pixelmusic.data.repository.LyricsRepository
 import com.unshoo.pixelmusic.data.repository.MusicRepository
 import com.unshoo.pixelmusic.data.model.LyricsSourcePreference
+import com.unshoo.pixelmusic.data.model.OnlineLyricsProvider
+import com.unshoo.pixelmusic.data.model.TransitionMode
 import com.unshoo.pixelmusic.data.worker.SyncManager
 import kotlinx.collections.immutable.ImmutableList
 import com.unshoo.pixelmusic.utils.StorageInfo
@@ -101,13 +103,14 @@ data class SettingsUiState(
     val resumeOnHeadsetReconnect: Boolean = false,
     val dynamicIslandEnabled: Boolean = false,
     val showQueueHistory: Boolean = true,
-    val isCrossfadeEnabled: Boolean = false,
+    val isCrossfadeEnabled: Boolean = true,
+    val globalTransitionMode: TransitionMode = TransitionMode.AUTO,
     val hiFiModeEnabled: Boolean = false,
     val hiFiModeDeviceSupported: Boolean = true,
     val crossfadeDuration: Int = 2000,
     val persistentShuffleEnabled: Boolean = false,
     val folderBackGestureNavigation: Boolean = true,
-    val onlineLyricsOrder: String = "lrclib",
+    val onlineLyricsOrder: String = OnlineLyricsProvider.defaultOrderSerialized,
     val lyricsSourcePreference: LyricsSourcePreference = LyricsSourcePreference.API_FIRST,
     val autoScanLrcFiles: Boolean = false,
     val blockedDirectories: Set<String> = emptySet(),
@@ -807,6 +810,12 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             userPreferencesRepository.fullPlayerLoadingTweaksFlow.collect { tweaks ->
                 _uiState.update { it.copy(fullPlayerLoadingTweaks = tweaks) }
+            }
+        }
+
+        viewModelScope.launch {
+            userPreferencesRepository.globalTransitionSettingsFlow.collect { settings ->
+                _uiState.update { it.copy(globalTransitionMode = settings.mode) }
             }
         }
 
@@ -1674,6 +1683,30 @@ fun setBeta05CleanInstallDisclaimerDismissed(dismissed: Boolean) {
         }
     }
 
+    fun setCrossfadeOption(option: String) {
+        viewModelScope.launch {
+            when (option) {
+                "auto" -> {
+                    val current = userPreferencesRepository.globalTransitionSettingsFlow.first()
+                    userPreferencesRepository.saveGlobalTransitionSettings(
+                        current.copy(mode = TransitionMode.AUTO)
+                    )
+                    userPreferencesRepository.setCrossfadeEnabled(true)
+                }
+                "true" -> {
+                    val current = userPreferencesRepository.globalTransitionSettingsFlow.first()
+                    if (current.mode == TransitionMode.AUTO || current.mode == TransitionMode.NONE) {
+                        userPreferencesRepository.saveGlobalTransitionSettings(
+                            current.copy(mode = TransitionMode.OVERLAP)
+                        )
+                    }
+                    userPreferencesRepository.setCrossfadeEnabled(true)
+                }
+                else -> userPreferencesRepository.setCrossfadeEnabled(false)
+            }
+        }
+    }
+
     fun setCrossfadeDuration(duration: Int) {
         viewModelScope.launch {
             userPreferencesRepository.setCrossfadeDuration(duration)
@@ -1940,12 +1973,14 @@ fun setBeta05CleanInstallDisclaimerDismissed(dismissed: Boolean) {
     val animatedCanvasEnabled: StateFlow<Boolean> = userPreferencesRepository.animatedCanvasEnabledFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-    val canvasSourceMode: StateFlow<String> = userPreferencesRepository.canvasSourceModeFlow
+    val canvasSourceMode: StateFlow<String> = spotifyPreferences.canvasMode(userPreferencesRepository.canvasSourceModeFlow)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.unshoo.pixelmusic.data.preferences.CANVAS_MODE_BOTH)
 
     fun setCanvasSourceMode(mode: String) {
         viewModelScope.launch {
-            userPreferencesRepository.setCanvasSourceMode(mode)
+            val account = mode == com.unshoo.pixelmusic.data.preferences.CANVAS_MODE_ACCOUNT
+            if (!account) userPreferencesRepository.setCanvasSourceMode(mode)
+            spotifyPreferences.setCanvasEnabled(account)
         }
     }
 

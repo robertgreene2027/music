@@ -37,8 +37,10 @@ import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.unshoo.pixelmusic.R
 import com.unshoo.pixelmusic.data.preferences.dataStore
+import com.unshoo.pixelmusic.presentation.components.ExpressivePlayPausePosition
 import com.unshoo.pixelmusic.presentation.components.MiniPlayerHeight
 import com.unshoo.pixelmusic.presentation.components.UiEffectPreferenceKeys
+import com.unshoo.pixelmusic.presentation.components.resolveExpressivePlayPausePosition
 import com.unshoo.pixelmusic.presentation.viewmodel.PlayerViewModel
 import com.unshoo.pixelmusic.ui.theme.LocalPixelMusicDarkTheme
 import kotlinx.coroutines.flow.map
@@ -207,16 +209,24 @@ internal fun PlayerChoice(
 fun PlayerLayoutStyleScreen(playerViewModel: PlayerViewModel, onBackClick: () -> Unit) {
     val active = currentPlayerLayout()
     val context = LocalContext.current.applicationContext
+    val activePlayPosition by remember(context) {
+        context.dataStore.data.map { prefs ->
+            prefs.resolveExpressivePlayPausePosition()
+        }
+    }.collectAsStateWithLifecycle(ExpressivePlayPausePosition.LEFT)
     val scope = rememberCoroutineScope()
     val pair by playerViewModel.activePlayerColorSchemePair.collectAsStateWithLifecycle()
     val colors = MaterialTheme.colorScheme
     val scheme = (if (LocalPixelMusicDarkTheme.current) pair?.dark else pair?.light) ?: colors
     WithPlayerPreview(playerViewModel, scheme) {
-        PlayerLayoutPicker(active, scheme, false, onBackClick) { choice ->
+        PlayerLayoutPicker(active, activePlayPosition, scheme, false, onBackClick) { choice, playPosition ->
             scope.launch {
                 context.dataStore.edit {
                     it[UiEffectPreferenceKeys.NOW_PLAYING_EXPRESSIVE_LAYOUT] = choice == PlayerVariant.EXPRESSIVE
                     it[UiEffectPreferenceKeys.NOW_PLAYING_KINETIC_LAYOUT] = choice == PlayerVariant.KINETIC
+                    it[UiEffectPreferenceKeys.EXPRESSIVE_PLAY_PAUSE_POSITION] = playPosition.key
+                    it[UiEffectPreferenceKeys.EXPRESSIVE_PLAY_PAUSE_CENTER] =
+                        playPosition == ExpressivePlayPausePosition.CENTER
                 }
             }
         }
@@ -225,14 +235,36 @@ fun PlayerLayoutStyleScreen(playerViewModel: PlayerViewModel, onBackClick: () ->
 
 @Composable
 internal fun PlayerLayoutPicker(
-    active: PlayerVariant, scheme: ColorScheme, miniPlayer: Boolean,
-    onBackClick: () -> Unit, apply: (PlayerVariant) -> Unit,
+    active: PlayerVariant,
+    activePlayPosition: ExpressivePlayPausePosition,
+    scheme: ColorScheme,
+    miniPlayer: Boolean,
+    onBackClick: () -> Unit,
+    apply: (PlayerVariant, ExpressivePlayPausePosition) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     var pending by rememberSaveable { mutableStateOf<PlayerVariant?>(null) }
+    var pendingPlayPosition by rememberSaveable { mutableStateOf<ExpressivePlayPausePosition?>(null) }
     val choice = pending ?: active
-    PlayerSettingsPage(stringResource(R.string.setcat_now_playing_layout_label), miniPlayer,
-        choice != active, onBackClick, layout = choice, onApply = { apply(choice) }) {
+    val playPositionChoice = pendingPlayPosition ?: activePlayPosition
+    val hasChanges = choice != active || playPositionChoice != activePlayPosition
+    PlayerSettingsPage(
+        stringResource(R.string.setcat_now_playing_layout_label),
+        miniPlayer,
+        hasChanges,
+        onBackClick,
+        layout = choice,
+        barPreview = {
+            PlayerLayoutThumb(
+                variant = choice,
+                c = scheme,
+                width = 24.dp,
+                selected = true,
+                expressivePlayPosition = playPositionChoice,
+            )
+        },
+        onApply = { apply(choice, playPositionChoice) },
+    ) {
         Row(Modifier.fillMaxWidth().background(colors.surfaceContainerHigh, RoundedCornerShape(32.dp))
             .selectableGroup().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PlayerVariant.entries.forEach { variant ->
@@ -256,6 +288,7 @@ internal fun PlayerLayoutPicker(
                             color = if (selected) colors.primary else colors.outlineVariant.copy(alpha = 0.28f),
                             shape = PlayerPreviewShape,
                         ),
+                        expressivePlayPosition = playPositionChoice,
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(stringResource(variant.label), textAlign = TextAlign.Center,
@@ -266,12 +299,42 @@ internal fun PlayerLayoutPicker(
                 }
             }
         }
-        PlayerSection(R.string.player_layouts)
-        Column(Modifier.clip(RoundedCornerShape(28.dp)).selectableGroup(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            PlayerVariant.entries.forEach { variant ->
-                PlayerChoice(stringResource(variant.label), stringResource(variant.detail), choice == variant,
-                    { pending = variant }) {
-                    PlayerLayoutThumb(variant, scheme, width = 28.dp, selected = choice == variant)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = choice == PlayerVariant.EXPRESSIVE,
+            enter = androidx.compose.animation.expandVertically(
+                animationSpec = androidx.compose.animation.core.spring(
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                )
+            ) + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.shrinkVertically(
+                animationSpec = androidx.compose.animation.core.spring(
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                )
+            ) + androidx.compose.animation.fadeOut(),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                PlayerSection(R.string.player_expressive_play_position_label)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val positions = listOf(
+                        ExpressivePlayPausePosition.LEFT to R.string.player_expressive_play_left,
+                        ExpressivePlayPausePosition.CENTER to R.string.player_expressive_play_center,
+                        ExpressivePlayPausePosition.RIGHT to R.string.player_expressive_play_right,
+                    )
+                    positions.forEach { (position, labelRes) ->
+                        ExpressivePlayPositionCard(
+                            label = stringResource(labelRes),
+                            position = position,
+                            scheme = scheme,
+                            selected = playPositionChoice == position,
+                            onSelect = { pendingPlayPosition = position },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
         }
@@ -280,9 +343,130 @@ internal fun PlayerLayoutPicker(
 }
 
 @Composable
-internal fun PlayerDiagram(variant: PlayerVariant?, c: ColorScheme, modifier: Modifier) {
+private fun ExpressivePlayPositionCard(
+    label: String,
+    position: ExpressivePlayPausePosition,
+    scheme: ColorScheme,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val cornerRadius by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (selected) 24.dp else 14.dp,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = 0.72f,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+        ),
+        label = "playPosCorner",
+    )
+    val containerColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) colors.primaryContainer else colors.surfaceContainer,
+        animationSpec = androidx.compose.animation.core.spring(
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+        ),
+        label = "playPosBg",
+    )
+    val contentColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) colors.onPrimaryContainer else colors.onSurface,
+        animationSpec = androidx.compose.animation.core.spring(
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+        ),
+        label = "playPosInk",
+    )
+    val borderColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (selected) colors.primary else colors.outlineVariant.copy(alpha = 0.28f),
+        animationSpec = androidx.compose.animation.core.spring(
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+        ),
+        label = "playPosBorder",
+    )
+    val shape = RoundedCornerShape(cornerRadius)
+    Surface(
+        selected = selected,
+        onClick = onSelect,
+        modifier = modifier.heightIn(min = 96.dp),
+        shape = shape,
+        color = containerColor,
+        contentColor = contentColor,
+        border = androidx.compose.foundation.BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val playColor = if (selected) colors.primary else scheme.primary.copy(alpha = 0.85f)
+                val skipColor = if (selected) {
+                    colors.onPrimaryContainer.copy(alpha = 0.28f)
+                } else {
+                    colors.onSurfaceVariant.copy(alpha = 0.28f)
+                }
+                val order = when (position) {
+                    ExpressivePlayPausePosition.LEFT -> listOf(true, false, false)
+                    ExpressivePlayPausePosition.CENTER -> listOf(false, true, false)
+                    ExpressivePlayPausePosition.RIGHT -> listOf(false, false, true)
+                }
+                order.forEach { isPlay ->
+                    if (isPlay) {
+                        Box(
+                            Modifier
+                                .weight(1.7f)
+                                .height(20.dp)
+                                .background(playColor, RoundedCornerShape(8.dp))
+                        )
+                    } else {
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(20.dp)
+                                .background(skipColor, CircleShape)
+                        )
+                    }
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                        tint = contentColor,
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = contentColor,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PlayerDiagram(
+    variant: PlayerVariant?,
+    c: ColorScheme,
+    modifier: Modifier,
+    expressivePlayPosition: ExpressivePlayPausePosition? = null,
+) {
     if (variant != null) {
-        PlayerLayoutPreview(variant, c, modifier)
+        PlayerLayoutPreview(variant, c, modifier, expressivePlayPosition = expressivePlayPosition)
         return
     }
     Canvas(modifier.aspectRatio(360f / 780f).background(c.surface, RoundedCornerShape(12.dp))) {

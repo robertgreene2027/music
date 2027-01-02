@@ -215,7 +215,9 @@ import com.unshoo.pixelmusic.data.preferences.PlayerStreamClient
 import com.unshoo.pixelmusic.presentation.screens.lossless.playbackClientOptions
 import com.unshoo.pixelmusic.data.model.Song
 import com.unshoo.pixelmusic.data.model.LyricsSourcePreference
+import com.unshoo.pixelmusic.data.model.OnlineLyricsProvider
 import com.unshoo.pixelmusic.presentation.components.CollapsibleCommonTopBar
+import com.unshoo.pixelmusic.presentation.components.ReorderOnlineLyricsSheet
 import com.unshoo.pixelmusic.presentation.components.ExpressiveTopBarContent
 import com.unshoo.pixelmusic.presentation.components.FileExplorerDialog
 import com.unshoo.pixelmusic.presentation.components.MiniPlayerHeight
@@ -274,6 +276,7 @@ fun SettingsCategoryScreen(
     var syncRequestObservedRunning by remember(categoryId) { mutableStateOf(false) }
     var syncIndicatorLabel by remember(categoryId) { mutableStateOf<String?>(null) }
     var showClearLyricsDialog by remember(categoryId) { mutableStateOf(false) }
+    var showReorderLyricsSheet by remember(categoryId) { mutableStateOf(false) }
     var showRebuildDatabaseWarning by remember(categoryId) { mutableStateOf(false) }
     var showRegenerateDailyMixDialog by remember(categoryId) { mutableStateOf(false) }
     var showRegenerateStatsDialog by remember(categoryId) { mutableStateOf(false) }
@@ -310,6 +313,7 @@ fun SettingsCategoryScreen(
             syncRequestObservedRunning = false
             syncIndicatorLabel = null
             showClearLyricsDialog = false
+            showReorderLyricsSheet = false
             showRebuildDatabaseWarning = false
             showRegenerateDailyMixDialog = false
             showRegenerateStatsDialog = false
@@ -493,6 +497,7 @@ fun SettingsCategoryScreen(
     DisposableEffect(categoryId) {
         showExplorerSheet = false
         showClearLyricsDialog = false
+        showReorderLyricsSheet = false
         showRebuildDatabaseWarning = false
         showRegenerateDailyMixDialog = false
         showRegenerateStatsDialog = false
@@ -503,6 +508,7 @@ fun SettingsCategoryScreen(
         onDispose {
             showExplorerSheet = false
             showClearLyricsDialog = false
+            showReorderLyricsSheet = false
             showRebuildDatabaseWarning = false
             showRegenerateDailyMixDialog = false
             showRegenerateStatsDialog = false
@@ -792,20 +798,12 @@ fun SettingsCategoryScreen(
                                     },
                                     leadingIcon = { Icon(painterResource(R.drawable.rounded_lyrics_24), null, tint = MaterialTheme.colorScheme.secondary) }
                                 )
-                                if (uiState.lyricsSourcePreference == LyricsSourcePreference.API_FIRST) {
-                                    ThemeSelectorItem(
-                                        label = stringResource(R.string.online_lyrics_order),
-                                        description = stringResource(R.string.online_lyrics_order_desc),
-                                        options = mapOf(
-                                            "lrclib" to "LRCLIB → lrc.red",
-                                            "lrc_red" to "lrc.red → LRCLIB",
-                                            "mornye" to "Mornye (Zarz-LRC) → LRCLIB"
-                                        ),
-                                        selectedKey = uiState.onlineLyricsOrder,
-                                        onSelectionChanged = { settingsViewModel.setOnlineLyricsOrder(it) },
-                                        leadingIcon = { Icon(painterResource(R.drawable.rounded_lyrics_24), null, tint = MaterialTheme.colorScheme.secondary) }
-                                    )
-                                }
+                                SettingsItem(
+                                    title = stringResource(R.string.online_lyrics_order),
+                                    subtitle = OnlineLyricsProvider.formatSummary(uiState.onlineLyricsOrder),
+                                    leadingIcon = { Icon(painterResource(R.drawable.rounded_lyrics_24), null, tint = MaterialTheme.colorScheme.secondary) },
+                                    onClick = { showReorderLyricsSheet = true }
+                                )
                                 SettingsItem(
                                     title = stringResource(R.string.setcat_reset_imported_lyrics_title),
                                     subtitle = stringResource(R.string.setcat_reset_imported_lyrics_subtitle),
@@ -1237,11 +1235,15 @@ fun SettingsCategoryScreen(
                                     val canvasSourceMode by settingsViewModel.canvasSourceMode.collectAsStateWithLifecycle()
                                     ThemeSelectorItem(
                                         label = stringResource(R.string.setcat_canvas_source_mode_label),
-                                        description = stringResource(R.string.setcat_canvas_source_mode_desc),
+                                        description = stringResource(
+                                            if (canvasSourceMode == com.unshoo.pixelmusic.data.preferences.CANVAS_MODE_ACCOUNT)
+                                                R.string.setcat_canvas_account_desc else R.string.setcat_canvas_source_mode_desc
+                                        ),
                                         options = linkedMapOf(
                                             com.unshoo.pixelmusic.data.preferences.CANVAS_MODE_BOTH to stringResource(R.string.setcat_canvas_mode_both),
                                             com.unshoo.pixelmusic.data.preferences.CANVAS_MODE_APPLE_ONLY to stringResource(R.string.setcat_canvas_mode_apple_only),
-                                            com.unshoo.pixelmusic.data.preferences.CANVAS_MODE_SPOTIFY_ONLY to stringResource(R.string.setcat_canvas_mode_spotify_only)
+                                            com.unshoo.pixelmusic.data.preferences.CANVAS_MODE_SPOTIFY_ONLY to stringResource(R.string.setcat_canvas_mode_spotify_only),
+                                            com.unshoo.pixelmusic.data.preferences.CANVAS_MODE_ACCOUNT to stringResource(R.string.setcat_canvas_mode_account)
                                         ),
                                         selectedKey = canvasSourceMode,
                                         onSelectionChanged = { settingsViewModel.setCanvasSourceMode(it) },
@@ -1487,15 +1489,28 @@ fun SettingsCategoryScreen(
                             }
 
                             SettingsSubsection(title = stringResource(R.string.setcat_queue_transitions)) {
+                                val selectedCrossfadeKey = when {
+                                    !uiState.isCrossfadeEnabled -> "false"
+                                    uiState.globalTransitionMode == com.unshoo.pixelmusic.data.model.TransitionMode.AUTO -> "auto"
+                                    else -> "true"
+                                }
                                 ThemeSelectorItem(
                                     label = stringResource(R.string.setcat_crossfade_label),
-                                    description = stringResource(R.string.setcat_crossfade_desc),
-                                    options = mapOf("true" to stringResource(R.string.label_enabled), "false" to stringResource(R.string.label_disabled)),
-                                    selectedKey = if (uiState.isCrossfadeEnabled) "true" else "false",
-                                    onSelectionChanged = { settingsViewModel.setCrossfadeEnabled(it.toBoolean()) },
+                                    description = if (selectedCrossfadeKey == "auto") {
+                                        stringResource(R.string.setcat_crossfade_auto_desc)
+                                    } else {
+                                        stringResource(R.string.setcat_crossfade_desc)
+                                    },
+                                    options = mapOf(
+                                        "false" to stringResource(R.string.label_disabled),
+                                        "true" to stringResource(R.string.label_enabled),
+                                        "auto" to stringResource(R.string.setcat_crossfade_auto),
+                                    ),
+                                    selectedKey = selectedCrossfadeKey,
+                                    onSelectionChanged = { settingsViewModel.setCrossfadeOption(it) },
                                     leadingIcon = { Icon(painterResource(R.drawable.rounded_align_justify_space_even_24), null, tint = MaterialTheme.colorScheme.secondary) }
                                 )
-                                if (uiState.isCrossfadeEnabled) {
+                                if (selectedCrossfadeKey == "true") {
                                     SliderSettingsItem(
                                         label = stringResource(R.string.setcat_crossfade_duration),
                                         value = uiState.crossfadeDuration.toFloat(),
@@ -2810,6 +2825,14 @@ fun SettingsCategoryScreen(
     }
     
      // Dialogs logic (copied)
+    if (showReorderLyricsSheet) {
+        ReorderOnlineLyricsSheet(
+            currentOrder = uiState.onlineLyricsOrder,
+            onSave = { settingsViewModel.setOnlineLyricsOrder(it) },
+            onDismiss = { showReorderLyricsSheet = false }
+        )
+    }
+
     if (showClearLyricsDialog) {
         AlertDialog(
             icon = { Icon(Icons.Outlined.Warning, null) },

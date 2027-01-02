@@ -38,7 +38,7 @@ import com.unshoo.pixelmusic.utils.MediaItemBuilder
 object AutoQueueManager {
     private const val TAG = "AutoQueueMgr"
     private const val REFILL_THRESHOLD = 15 
-    private const val SPOTIFY_REFILL_THRESHOLD = 9
+    private const val SPOTIFY_REFILL_THRESHOLD = 10
     private const val REFILL_BATCH_SIZE = 20
     private const val MAX_EMPTY_RETRIES = 4
     private const val MAX_REFILL_BATCH_ATTEMPTS = 6
@@ -80,6 +80,32 @@ object AutoQueueManager {
     private var musicDaoRef: MusicDao? = null
     private var engagementDaoRef: com.unshoo.pixelmusic.data.database.EngagementDao? = null
     private var onQueueItemsAddedCallback: (() -> Unit)? = null
+    @Volatile private var onInstantSpotifyQueueRefillNeededCallback: (() -> Boolean)? = null
+
+    fun setInstantSpotifyQueueHandler(handler: (() -> Boolean)?) {
+        onInstantSpotifyQueueRefillNeededCallback = handler
+    }
+
+    fun clearInstantSpotifyQueueHandler(handler: () -> Boolean) {
+        if (onInstantSpotifyQueueRefillNeededCallback === handler) {
+            onInstantSpotifyQueueRefillNeededCallback = null
+        }
+    }
+
+    internal enum class InstantSpotifyRefillAction {
+        SKIP_ACTIVE,
+        CLEAR_STALE_AND_REFILL,
+    }
+
+    internal fun resolveInstantSpotifyRefillAction(
+        hasHandler: Boolean,
+        handlerOwnsQueue: Boolean?,
+        remainingUpcoming: Int,
+    ): InstantSpotifyRefillAction = when {
+        hasHandler && handlerOwnsQueue == false -> InstantSpotifyRefillAction.CLEAR_STALE_AND_REFILL
+        !hasHandler && remainingUpcoming <= 0 -> InstantSpotifyRefillAction.CLEAR_STALE_AND_REFILL
+        else -> InstantSpotifyRefillAction.SKIP_ACTIVE
+    }
 
     @Volatile private var lastReseedRequestAtMs = 0L
     @Volatile private var lastTrimRequestAtMs = 0L
@@ -274,6 +300,7 @@ object AutoQueueManager {
                 recordPlayedItem(newPlayer.currentMediaItem)
                 effectiveSeedId(newPlayer.currentMediaItem)
                 Timber.tag(TAG).d("Player updated")
+                checkAndRefill()
             }
         }
     }
@@ -292,6 +319,7 @@ object AutoQueueManager {
             musicDaoRef = null
             engagementDaoRef = null
             onQueueItemsAddedCallback = null
+            onInstantSpotifyQueueRefillNeededCallback = null
             Timber.tag(TAG).d("Detached")
         }
     }
@@ -566,22 +594,42 @@ object AutoQueueManager {
         val notInterestedIds = runCatching { userPreferencesRepository?.notInterestedSongIdsFlow?.first() }.getOrNull() ?: emptySet()
 
         val spotifySeedManager = spotifyQueueSeedManagerRef
+        val spotifySeedingReady = spotifySeedManager != null && !offlineSessionActive &&
+            runCatching { spotifySeedManager.isSeedingReady() }.getOrDefault(false)
         if (spotifySeedManager != null && !offlineSessionActive) {
             // While PlayerViewModel owns an instant Spotify trailing queue, do not flood
             // ExoPlayer with YouTube Music radio tracks or start another seed refill.
             if (spotifySeedManager.hasInstantQueue()) {
-                Timber.tag(TAG).d("Skipping refill while instant Spotify queue is active")
-                return
+                val handler = onInstantSpotifyQueueRefillNeededCallback
+                val handled = handler?.invoke()
+                when (resolveInstantSpotifyRefillAction(handler != null, handled, remaining)) {
+                    InstantSpotifyRefillAction.CLEAR_STALE_AND_REFILL -> {
+                        Timber.tag(TAG).w(
+                            "Clearing stale instant Spotify queue flag (handlerAttached=%b, remaining=%d)",
+                            handler != null,
+                            remaining,
+                        )
+                        spotifySeedManager.setHasInstantQueue(false)
+                    }
+                    InstantSpotifyRefillAction.SKIP_ACTIVE -> {
+                        Timber.tag(TAG).d(
+                            "Skipping refill while instant Spotify queue is active (handlerAttached=%b, remaining=%d)",
+                            handler != null,
+                            remaining,
+                        )
+                        return
+                    }
+                }
             }
-            // When a lazy Spotify seed session is active, wait until < 10 upcoming tracks remain
-            // so we keep at least 10 songs queued without flooding with YouTube Music radio tracks.
+            // When Spotify seeding is active (or a Spotify session/tail exists), never fall back
+            // to YouTube Music radio while above the Spotify refill threshold.
             if (remaining > SPOTIFY_REFILL_THRESHOLD) {
                 val spotifyTail = withContext(Dispatchers.Main) {
                     val player = livePlayer() ?: return@withContext false
                     player.mediaItemCount > 0 &&
                         MediaItemBuilder.isSpotifyRecommendation(player.getMediaItemAt(player.mediaItemCount - 1))
                 }
-                if (spotifySeedManager.hasActiveSession() || spotifyTail) return
+                if (spotifySeedingReady || spotifySeedManager.hasActiveSession() || spotifyTail) return
             }
             if (remaining <= SPOTIFY_REFILL_THRESHOLD) {
                 loadSessionRecentPlayedOnce()
@@ -604,22 +652,31 @@ object AutoQueueManager {
                     }
                     val cur = p.currentMediaItem
                     val curIsManual = cur != null && MediaItemBuilder.isManuallyQueued(cur)
+                    val curIsSpotifyRec = curIsManual || (cur != null && MediaItemBuilder.isSpotifyRecommendation(cur))
                     val curTitle = cur?.mediaMetadata?.title?.toString()?.trim().orEmpty()
                     val curArtist = cur?.mediaMetadata?.artist?.toString()?.trim().orEmpty()
-                    val curDurationMs = p.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+                    val curDurationMs = p.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+                        ?: cur?.mediaMetadata?.durationMs?.takeIf { it > 0L }
+                        ?: 0L
                     val seedMeta = if (!curIsManual && curTitle.isNotBlank()) {
                         SeedTrackMeta(curTitle, curArtist, curDurationMs).also { lastNonManualSeedMeta = it }
                     } else {
                         lastNonManualSeedMeta ?: SeedTrackMeta(curTitle, curArtist, curDurationMs)
                     }
-                    Triple(
-                        Triple(seedMeta.title, seedMeta.artist, seedMeta.durationMs),
-                        cur?.mediaId,
-                        QueueFilterSnapshot(ids, vIds, null, null, sigs),
+                    SpotifyRefillSnapshot(
+                        seedTitle = seedMeta.title,
+                        seedArtist = seedMeta.artist,
+                        seedDurationMs = seedMeta.durationMs,
+                        curMediaId = cur?.mediaId,
+                        isCurrentItemSpotifyRecommendation = curIsSpotifyRec,
+                        filterSnap = QueueFilterSnapshot(ids, vIds, null, null, sigs),
                     )
                 }
-                if (snapshot != null && generation == refillGeneration.get()) {
-                    val (seedMeta, curMediaId, filterSnap) = snapshot
+                if (snapshot == null || generation != refillGeneration.get()) {
+                    if (spotifySeedingReady) return
+                } else {
+                    val curMediaId = snapshot.curMediaId
+                    val filterSnap = snapshot.filterSnap
                     val recentIdsSnap = recentPlayedIdsSnapshot()
                     val recentSigsSnap = recentPlayedSignaturesSnapshot()
                     val queuedIdsSnap = synchronized(sessionQueuedIds) { HashSet(sessionQueuedIds) }
@@ -642,15 +699,16 @@ object AutoQueueManager {
                     }
                     val spotifyOutcome = try {
                         spotifySeedManager.resolveNextBatchForRefillDetailed(
-                            seedTitle = seedMeta.first,
-                            seedArtist = seedMeta.second,
-                            seedDurationMs = seedMeta.third,
+                            seedTitle = snapshot.seedTitle,
+                            seedArtist = snapshot.seedArtist,
+                            seedDurationMs = snapshot.seedDurationMs,
                             remainingUpcoming = remaining,
                             excludeIds = excludeIds,
                             excludeVideoIds = excludeVideoIds,
                             excludeSignatures = excludeSignatures,
                             filterCoverAndLofi = filterCoverLofi,
                             filterKeywords = filterKeywords,
+                            isCurrentItemSpotifyRecommendation = snapshot.isCurrentItemSpotifyRecommendation,
                             isStillValid = {
                                 if (generation != refillGeneration.get()) return@resolveNextBatchForRefillDetailed false
                                 withContext(Dispatchers.Main) {
@@ -682,9 +740,25 @@ object AutoQueueManager {
                             return
                         }
                         is SpotifyRefillOutcome.Unavailable -> {
+                            if (!shouldAllowYoutubeRadioFallback(
+                                    spotifySeedingReady = spotifySeedingReady,
+                                    unavailableReason = spotifyOutcome.reason,
+                                    allowYoutubeFallbackOn4xx = spotifyOutcome.allowYoutubeFallback,
+                                )
+                            ) {
+                                Timber.tag(TAG).d(
+                                    "Spotify refill unavailable (%s); keeping queue Spotify-only",
+                                    spotifyOutcome.reason,
+                                )
+                                if (spotifyOutcome.reason == "library_sync_active" && generation == refillGeneration.get()) {
+                                    scheduleDeferredSpotifyRetry(generation, 5_000L)
+                                }
+                                return
+                            }
                             Timber.tag(TAG).d(
-                                "Spotify refill unavailable (%s); falling back to YouTube",
+                                "Spotify refill unavailable (%s; fallback4xx=%b); falling back to YouTube",
                                 spotifyOutcome.reason,
+                                spotifyOutcome.allowYoutubeFallback,
                             )
                         }
                         is SpotifyRefillOutcome.Appended -> {
@@ -692,7 +766,8 @@ object AutoQueueManager {
                             val stillValid = withContext(Dispatchers.Main) {
                                 val player = livePlayer() ?: return@withContext false
                                 if (generation != refillGeneration.get() || spotifySeedManager.hasInstantQueue() ||
-                                    player.currentMediaItem?.mediaId != curMediaId || !player.playWhenReady ||
+                                    player.currentMediaItem?.mediaId != curMediaId ||
+                                    !(player.isPlaying || player.playWhenReady) ||
                                     computeRemainingUpcoming(player) > SPOTIFY_REFILL_THRESHOLD
                                 ) return@withContext false
                                 if (spotifyItems.isNotEmpty()) {
@@ -715,10 +790,12 @@ object AutoQueueManager {
                                 Timber.tag(TAG).d("Spotify refill appended %d items", spotifyItems.size)
                                 return
                             }
+                            if (spotifySeedingReady) return
                         }
                     }
                 }
             }
+            if (spotifySeedingReady) return
         }
 
         if ((forceRefresh || currentQueue === EmptyQueue) && activeSeedId != null) {
@@ -1003,6 +1080,12 @@ object AutoQueueManager {
         }
     }
 
+    internal fun shouldAllowYoutubeRadioFallback(
+        spotifySeedingReady: Boolean,
+        unavailableReason: String,
+        allowYoutubeFallbackOn4xx: Boolean = false,
+    ): Boolean = !spotifySeedingReady || unavailableReason == "disabled_or_disconnected" || allowYoutubeFallbackOn4xx
+
     fun computeRemainingUpcoming(player: Player): Int {
         val timeline = player.currentTimeline
         val count = timeline.windowCount
@@ -1016,6 +1099,15 @@ object AutoQueueManager {
         return YouTubeIdUtils.toUnifiedYoutubeSongId(youtubeId)
     }
 }
+
+private data class SpotifyRefillSnapshot(
+    val seedTitle: String,
+    val seedArtist: String,
+    val seedDurationMs: Long,
+    val curMediaId: String?,
+    val isCurrentItemSpotifyRecommendation: Boolean,
+    val filterSnap: QueueFilterSnapshot,
+)
 
 private data class QueueFilterSnapshot(
     val existingIds: Set<String>,

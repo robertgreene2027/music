@@ -197,6 +197,8 @@
     <string name="setcat_animated_canvas_section">Animated artwork</string>
     <string name="setcat_canvas_source_mode_label">Canvas source</string>
     <string name="setcat_canvas_source_mode_desc">Choose which service to load animated artwork from.</string>
+    <string name="setcat_canvas_mode_account">Your Spotify Account</string>
+    <string name="setcat_canvas_account_desc">Sign in under Accounts to load Canvas directly from Spotify. Songs without a Canvas show their cover art.</string>
     <string name="setcat_canvas_mode_both">Both</string>
     <string name="setcat_canvas_mode_apple_only">Apple Music only</string>
     <string name="setcat_canvas_mode_spotify_only">Spotify only</string>
@@ -246,7 +248,9 @@
     <string name="setcat_headphones_resume_subtitle">Resume playback automatically when headphones reconnect.</string>
     <string name="setcat_queue_transitions">Queue and Transitions</string>
     <string name="setcat_crossfade_label">Crossfade</string>
-    <string name="setcat_crossfade_desc">Enable smooth transition between songs.</string>
+    <string name="setcat_crossfade_desc">Choose manual, automatic, or off for song transitions.</string>
+    <string name="setcat_crossfade_auto">Automatic</string>
+    <string name="setcat_crossfade_auto_desc">Adapts duration, curves, and silence trimming to each song pair. Podcasts and consecutive album tracks stay gapless.</string>
     <string name="setcat_crossfade_duration">Crossfade Duration</string>
     <string name="setcat_hifi_mode_title">Hi-Fi Mode</string>
     <string name="setcat_hifi_mode_subtitle_supported">Float 32-bit audio output. Disable if playback stutters on your device.</string>
@@ -604,7 +608,9 @@
     <string name="listened_count_hours">%1$s · %2$d h %3$d min</string>
     <string name="listened_count_duration">%1$s · %2$d min</string>
     <string name="online_lyrics_order">Online lyrics order</string>
-    <string name="online_lyrics_order_desc">Try the second provider when the first has no match. lrc.red provides TTML word-synced, line-synced, and plain lyrics.</string>
+    <string name="online_lyrics_order_desc">Drag to reorder all online lyrics providers. Best sync quality wins; your order breaks ties and drives manual search.</string>
+    <string name="reorder_online_lyrics_instructions">Drag to reorder all online lyrics providers. Automatic fetch keeps the best sync quality (word-by-word, then line-synced, then plain), using your order to break ties and for manual search. Linked providers (Spotify) are skipped when signed out or disabled in Accounts. Changes apply to new fetches.</string>
+    <string name="reorder_online_lyrics_reset_body">Restore the default online lyrics provider order?</string>
     <string name="lrclib_busy">LRCLIB is limiting requests. Try again later.</string>
     <string name="lrclib_denied">LRCLIB declined this request (402).</string>
     <string name="player_settings_summary">Player theme, layout, album art and controls</string>
@@ -616,6 +622,14 @@
     <string name="player_expressive_detail">Edge-to-edge artwork fades into the player with bold controls.</string>
     <string name="player_kinetic_detail">A spinning scalloped frame, pill-shaped play button and quick toolbar.</string>
     <string name="player_layout_hint">Tap a preview to try a layout. Apply it to change your player.</string>
+    <string name="player_expressive_play_position_label">Play/Pause position</string>
+    <string name="player_expressive_play_position_desc">Place the Play/Pause button on the left, center, or right (Expressive layout)</string>
+    <string name="player_expressive_play_left">Left</string>
+    <string name="player_expressive_play_left_detail">Wide Play/Pause button on the left, followed by Previous and Next.</string>
+    <string name="player_expressive_play_center">Center</string>
+    <string name="player_expressive_play_center_detail">Previous on the left, wide Play/Pause button in the middle, Next on the right.</string>
+    <string name="player_expressive_play_right">Right</string>
+    <string name="player_expressive_play_right_detail">Previous and Next on the left, wide Play/Pause button on the right.</string>
     <string name="player_applied">Applied</string>
     <string name="player_preview_mode">Preview mode</string>
     <string name="player_palette_styles">Palette styles</string>

@@ -22,6 +22,7 @@ import com.unshoo.pixelmusic.data.model.Playlist
 import com.unshoo.pixelmusic.data.model.SortOption // Added import
 import com.unshoo.pixelmusic.data.model.FolderSource
 import com.unshoo.pixelmusic.data.model.LyricsSourcePreference
+import com.unshoo.pixelmusic.data.model.OnlineLyricsProvider
 import com.unshoo.pixelmusic.data.model.TransitionSettings
 import com.unshoo.pixelmusic.data.equalizer.EqualizerPreset // Added import
 import com.unshoo.pixelmusic.data.model.StorageFilter
@@ -45,6 +46,7 @@ import java.util.Locale
 
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 private val Context.queueHistoryStore: DataStore<Preferences> by preferencesDataStore(name = "queue_history")
+const val CANVAS_MODE_ACCOUNT = "spotify_account"
 const val CANVAS_MODE_BOTH = "both"
 const val CANVAS_MODE_APPLE_ONLY = "apple_only"
 const val CANVAS_MODE_SPOTIFY_ONLY = "spotify_only"
@@ -751,7 +753,7 @@ constructor(
 
     val isCrossfadeEnabledFlow: Flow<Boolean> =
             dataStore.data.map { preferences ->
-                preferences[PreferencesKeys.IS_CROSSFADE_ENABLED] ?: false
+                preferences[PreferencesKeys.IS_CROSSFADE_ENABLED] ?: true
             }
 
     suspend fun setCrossfadeEnabled(enabled: Boolean) {
@@ -1135,13 +1137,15 @@ constructor(
 
     // ===== Lyrics Source Preference Settings =====
 
-    val onlineLyricsOrderFlow = dataStore.data.map {
-        it[PreferencesKeys.ONLINE_LYRICS_ORDER] ?: if (it[PreferencesKeys.LRC_RED_FIRST] == true) "lrc_red" else "lrclib"
+    val onlineLyricsOrderFlow: Flow<String> = dataStore.data.map { preferences ->
+        val raw = preferences[PreferencesKeys.ONLINE_LYRICS_ORDER]
+            ?: if (preferences[PreferencesKeys.LRC_RED_FIRST] == true) "lrc_red" else null
+        OnlineLyricsProvider.serialize(OnlineLyricsProvider.parseOrder(raw))
     }
 
     suspend fun setOnlineLyricsOrder(order: String) {
-        require(order in setOf("lrclib", "lrc_red", "mornye"))
-        dataStore.edit { it[PreferencesKeys.ONLINE_LYRICS_ORDER] = order }
+        val normalized = OnlineLyricsProvider.serialize(OnlineLyricsProvider.parseOrder(order))
+        dataStore.edit { it[PreferencesKeys.ONLINE_LYRICS_ORDER] = normalized }
     }
 
     val lyricsSourcePreferenceFlow: Flow<LyricsSourcePreference> =
@@ -1248,6 +1252,11 @@ constructor(
         dataStore.edit { preferences ->
             val jsonString = json.encodeToString(settings)
             preferences[PreferencesKeys.GLOBAL_TRANSITION_SETTINGS] = jsonString
+            if (settings.mode != com.unshoo.pixelmusic.data.model.TransitionMode.AUTO &&
+                settings.durationMs > 0
+            ) {
+                preferences[PreferencesKeys.CROSSFADE_DURATION] = settings.durationMs.coerceIn(1000, 12000)
+            }
         }
     }
 
